@@ -17,9 +17,12 @@ export default async function DashboardPage() {
     <main className="mx-auto max-w-[1440px] px-6 py-8 md:px-8">
       <section className="grid gap-6 lg:grid-cols-[1.2fr_0.8fr]">
         <Panel className="p-8 md:p-10">
-          <p className="text-xs uppercase tracking-[0.3em] text-[var(--text-dim)]">
-            ChipVoice Studio
-          </p>
+          <div className="flex items-center gap-3">
+            <span className="duck-mark" aria-hidden="true">D</span>
+            <p className="text-xs uppercase tracking-[0.3em] text-[var(--accent)]">
+              James Ventures / The Recording Studio
+            </p>
+          </div>
           <h1 className="mt-4 max-w-3xl font-serif text-5xl leading-tight text-[var(--text-main)] md:text-6xl">
             A clean local studio for turning manuscript pages into narrated chapters.
           </h1>
