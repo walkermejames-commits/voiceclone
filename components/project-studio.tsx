@@ -360,6 +360,17 @@ export function ProjectStudio({
         pauseMs: Number(sentence.pauseMs),
         deliveryPreset: sentence.deliveryPreset,
         pronunciationLines: dictionaryToLines(sentence.pronunciationOverrides),
+        speakerCharacterId: sentence.speakerCharacterId,
+        speakerName: sentence.speakerName,
+        emotion: sentence.emotion,
+        performancePace: sentence.performancePace,
+        pitch: sentence.pitch,
+        energy: sentence.energy,
+        pauseBeforeMs: Number(sentence.pauseBeforeMs),
+        pauseAfterMs: Number(sentence.pauseAfterMs),
+        emphasisWords: sentence.emphasisWords,
+        stageDirections: sentence.stageDirections,
+        ambienceTags: sentence.ambienceTags,
       },
       "Sentence updated.",
     );
@@ -377,6 +388,17 @@ export function ProjectStudio({
         pauseMs: Number(sentence.pauseMs),
         deliveryPreset: sentence.deliveryPreset,
         pronunciationLines: dictionaryToLines(sentence.pronunciationOverrides),
+        speakerCharacterId: sentence.speakerCharacterId,
+        speakerName: sentence.speakerName,
+        emotion: sentence.emotion,
+        performancePace: sentence.performancePace,
+        pitch: sentence.pitch,
+        energy: sentence.energy,
+        pauseBeforeMs: Number(sentence.pauseBeforeMs),
+        pauseAfterMs: Number(sentence.pauseAfterMs),
+        emphasisWords: sentence.emphasisWords,
+        stageDirections: sentence.stageDirections,
+        ambienceTags: sentence.ambienceTags,
       },
       sentence.sfxTag ? "SFX clip generated." : "Sentence audio generated.",
     );
@@ -676,6 +698,74 @@ export function ProjectStudio({
                     />
 
                     <div className="grid gap-4 md:grid-cols-3">
+                      <Field label="Character voice">
+                        <Select
+                          value={sentence.speakerCharacterId ?? ""}
+                          onChange={(event) =>
+                            updateSentence(sentence.id, {
+                              speakerCharacterId: event.target.value || null,
+                              speakerName:
+                                draftProject.characters.find((character) => character.id === event.target.value)?.name ??
+                                null,
+                            })
+                          }
+                        >
+                          <option value="">Narrator / unassigned</option>
+                          {draftProject.characters.filter((character) => !character.isArchived).map((character) => (
+                            <option key={character.id} value={character.id}>
+                              {character.name}
+                            </option>
+                          ))}
+                        </Select>
+                      </Field>
+                      <Field label="Emotion">
+                        <Select
+                          value={sentence.emotion}
+                          onChange={(event) =>
+                            updateSentence(sentence.id, { emotion: event.target.value as SentenceItem["emotion"] })
+                          }
+                        >
+                          {["neutral", "warm", "angry", "frightened", "amused", "seductive", "exhausted", "commanding", "whisper", "grief", "sarcastic", "ecstatic", "formal", "frantic"].map((item) => (
+                            <option key={item} value={item}>{item}</option>
+                          ))}
+                        </Select>
+                      </Field>
+                      <Field label="Performance pace">
+                        <Select
+                          value={sentence.performancePace}
+                          onChange={(event) =>
+                            updateSentence(sentence.id, { performancePace: event.target.value as SentenceItem["performancePace"] })
+                          }
+                        >
+                          {["very-slow", "slow", "normal", "fast", "very-fast"].map((item) => (
+                            <option key={item} value={item}>{item}</option>
+                          ))}
+                        </Select>
+                      </Field>
+                      <Field label="Pitch">
+                        <Select
+                          value={sentence.pitch}
+                          onChange={(event) =>
+                            updateSentence(sentence.id, { pitch: event.target.value as SentenceItem["pitch"] })
+                          }
+                        >
+                          {["very-low", "low", "normal", "high", "very-high"].map((item) => (
+                            <option key={item} value={item}>{item}</option>
+                          ))}
+                        </Select>
+                      </Field>
+                      <Field label="Energy">
+                        <Select
+                          value={sentence.energy}
+                          onChange={(event) =>
+                            updateSentence(sentence.id, { energy: event.target.value as SentenceItem["energy"] })
+                          }
+                        >
+                          {["flat", "soft", "normal", "bright", "intense"].map((item) => (
+                            <option key={item} value={item}>{item}</option>
+                          ))}
+                        </Select>
+                      </Field>
                       <Field label="Pace" hint="0.7 - 1.3">
                         <Input
                           type="number"
@@ -717,17 +807,26 @@ export function ProjectStudio({
                     </div>
 
                     {!sentence.sfxTag ? (
-                      <Field label="Pronunciation overrides" hint="one per line, word=spoken form">
-                        <Textarea
-                          rows={3}
-                          value={dictionaryToLines(sentence.pronunciationOverrides)}
-                          onChange={(event) =>
-                            updateSentence(sentence.id, {
-                              pronunciationOverrides: linesToDictionary(event.target.value),
-                            })
-                          }
-                        />
-                      </Field>
+                      <div className="grid gap-4 md:grid-cols-2">
+                        <Field label="Pronunciation overrides" hint="one per line, word=spoken form">
+                          <Textarea
+                            rows={3}
+                            value={dictionaryToLines(sentence.pronunciationOverrides)}
+                            onChange={(event) =>
+                              updateSentence(sentence.id, {
+                                pronunciationOverrides: linesToDictionary(event.target.value),
+                              })
+                            }
+                          />
+                        </Field>
+                        <Field label="Stage directions" hint="stored for expressive engines">
+                          <Textarea
+                            rows={3}
+                            value={sentence.stageDirections}
+                            onChange={(event) => updateSentence(sentence.id, { stageDirections: event.target.value })}
+                          />
+                        </Field>
+                      </div>
                     ) : null}
 
                     <div className="flex flex-wrap gap-3">

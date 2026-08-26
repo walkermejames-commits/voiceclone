@@ -10,6 +10,9 @@ export async function POST(
     const { id } = await params;
     const formData = await request.formData();
     const project = await uploadReferenceNarrationAsset(id, formData);
+    if (request.headers.get("accept")?.includes("text/html")) {
+      return NextResponse.redirect(new URL(`/projects/${id}/voice-lab`, request.url));
+    }
     return NextResponse.json(project);
   } catch (error) {
     return NextResponse.json(

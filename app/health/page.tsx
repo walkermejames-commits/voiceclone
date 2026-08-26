@@ -3,7 +3,7 @@ import os from "node:os";
 
 import packageJson from "@/package.json";
 import { Badge, LinkButton, Panel } from "@/components/ui";
-import { getNarratorStatus, listProjects } from "@/lib/server/projects";
+import { getNarratorStatus, getVoiceEngines, listProjects } from "@/lib/server/projects";
 import { PROJECTS_ROOT, pathExists } from "@/lib/server/storage";
 
 export const dynamic = "force-dynamic";
@@ -14,10 +14,11 @@ function statusBadge(ok: boolean) {
 
 export default async function HealthPage() {
   await mkdir(PROJECTS_ROOT, { recursive: true });
-  const [narratorStatus, projects, dataRootExists] = await Promise.all([
+  const [narratorStatus, projects, dataRootExists, engines] = await Promise.all([
     getNarratorStatus(),
     listProjects(),
     pathExists(PROJECTS_ROOT),
+    getVoiceEngines(),
   ]);
 
   const checks = [
@@ -27,6 +28,10 @@ export default async function HealthPage() {
     ["Data directory", dataRootExists ? PROJECTS_ROOT : "Missing"],
     ["Project count", String(projects.length)],
     ["Windows voices", String(narratorStatus.voiceCount)],
+    ["Local clone configured", process.env.ENABLE_LOCAL_CLONING === "true" ? "Yes" : "No"],
+    ["Local clone URL", process.env.LOCAL_VOICE_SERVER_URL || "http://localhost:7860"],
+    ["SFX folder", "created per project under data/projects/{projectId}/assets"],
+    ["Exports folder", "created per project under data/projects/{projectId}/exports"],
   ];
 
   return (
@@ -71,6 +76,21 @@ export default async function HealthPage() {
           </div>
         </Panel>
       </div>
+      <Panel className="mt-6 p-8">
+        <h2 className="font-serif text-3xl">Voice engines</h2>
+        <div className="mt-6 grid gap-3 md:grid-cols-3">
+          {engines.map((engine) => (
+            <div key={engine.id} className="rounded-2xl border border-[var(--line)] bg-[var(--panel-strong)] px-4 py-3">
+              <div className="flex flex-wrap gap-2">
+                <Badge>{engine.mode}</Badge>
+                {statusBadge(engine.availability.ok)}
+              </div>
+              <div className="mt-3 text-sm text-[var(--text-main)]">{engine.displayName}</div>
+              <p className="mt-2 text-xs leading-6 text-[var(--text-soft)]">{engine.availability.message}</p>
+            </div>
+          ))}
+        </div>
+      </Panel>
     </main>
   );
 }

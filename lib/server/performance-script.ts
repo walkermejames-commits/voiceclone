@@ -255,6 +255,53 @@ function ensureSpeakerProfile(
   return profile;
 }
 
+function lineDefaults(sentence?: {
+  speakerCharacterId?: string | null;
+  speakerName?: string | null;
+  emotion?: ScriptLine["emotion"];
+  performancePace?: ScriptLine["pace"];
+  pitch?: ScriptLine["pitch"];
+  energy?: ScriptLine["energy"];
+  pauseBeforeMs?: number;
+  pauseAfterMs?: number;
+  sfxTag?: string | null;
+  ambienceTags?: string[];
+  stageDirections?: string;
+  audioPath?: string | null;
+  generationStatus?: ScriptLine["generationStatus"];
+}) {
+  return {
+    speakerCharacterId: sentence?.speakerCharacterId ?? null,
+    speakerName: sentence?.speakerName ?? null,
+    emotion: sentence?.emotion ?? "neutral",
+    pace: sentence?.performancePace ?? "normal",
+    pitch: sentence?.pitch ?? "normal",
+    energy: sentence?.energy ?? "normal",
+    pauseBeforeMs: sentence?.pauseBeforeMs ?? 0,
+    pauseAfterMs: sentence?.pauseAfterMs ?? 380,
+    sfxTags: sentence?.sfxTag ? [sentence.sfxTag] : [],
+    ambienceTags: sentence?.ambienceTags ?? [],
+    directionNotes: sentence?.stageDirections ?? "",
+    audioPath: sentence?.audioPath ?? null,
+    generationStatus: sentence?.generationStatus ?? "idle",
+  } satisfies Pick<
+    ScriptLine,
+    | "speakerCharacterId"
+    | "speakerName"
+    | "emotion"
+    | "pace"
+    | "pitch"
+    | "energy"
+    | "pauseBeforeMs"
+    | "pauseAfterMs"
+    | "sfxTags"
+    | "ambienceTags"
+    | "directionNotes"
+    | "audioPath"
+    | "generationStatus"
+  >;
+}
+
 export function generateAnnotatedScript(project: ProjectRecord) {
   const base = createEmptyAnnotatedScript(project.id);
   const lines: ScriptLine[] = [];
@@ -271,6 +318,7 @@ export function generateAnnotatedScript(project: ProjectRecord) {
       originalText: chapter.title,
       performanceText: chapter.title,
       speakerProfileId: null,
+      ...lineDefaults(),
       colorTag: "#c9b08c",
       pronunciationNotes: [],
       pacingNote: "Reset breath before the chapter opening.",
@@ -292,6 +340,7 @@ export function generateAnnotatedScript(project: ProjectRecord) {
           originalText: `[sfx: ${sentence.sfxTag}]`,
           performanceText: `[sfx: ${sentence.sfxTag}]`,
           speakerProfileId: null,
+          ...lineDefaults(sentence),
           colorTag: "#8b8a86",
           pronunciationNotes: [],
           pacingNote: "Cue only",
@@ -327,6 +376,7 @@ export function generateAnnotatedScript(project: ProjectRecord) {
           originalText: segment.text,
           performanceText: segment.text,
           speakerProfileId: speaker?.id ?? null,
+          ...lineDefaults(sentence),
           colorTag: speaker?.color ?? null,
           pronunciationNotes: collectPronunciationNotes(segment.text, project, speaker),
           pacingNote: derivePacingNote(segment.text, segment.type),
@@ -351,4 +401,3 @@ export function generateAnnotatedScript(project: ProjectRecord) {
     lines,
   };
 }
-

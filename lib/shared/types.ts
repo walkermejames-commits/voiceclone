@@ -2,6 +2,40 @@ export type DeliveryPreset = "neutral" | "warm" | "solemn" | "brisk" | "dramatic
 
 export type ProjectStatus = "empty" | "ready" | "in-progress";
 export type ScriptLineType = "narration" | "dialogue" | "sfx" | "note";
+export type CharacterRole =
+  | "narrator"
+  | "protagonist"
+  | "antagonist"
+  | "chorus"
+  | "crowd"
+  | "creature"
+  | "object"
+  | "system";
+export type VoiceMode =
+  | "windows-system-speech"
+  | "cloned-local"
+  | "synthetic-local"
+  | "external-placeholder";
+export type ConsentStatus = "unknown" | "confirmed" | "denied" | "reference-only";
+export type PerformanceEmotion =
+  | "neutral"
+  | "warm"
+  | "angry"
+  | "frightened"
+  | "amused"
+  | "seductive"
+  | "exhausted"
+  | "commanding"
+  | "whisper"
+  | "grief"
+  | "sarcastic"
+  | "ecstatic"
+  | "formal"
+  | "frantic";
+export type PerformancePace = "very-slow" | "slow" | "normal" | "fast" | "very-fast";
+export type PerformancePitch = "very-low" | "low" | "normal" | "high" | "very-high";
+export type PerformanceEnergy = "flat" | "soft" | "normal" | "bright" | "intense";
+export type SfxSource = "generated-placeholder" | "uploaded" | "bundled" | "external-future";
 export type PerformanceCueType =
   | "slow-down"
   | "pause"
@@ -18,7 +52,9 @@ export type ReferenceNarrationAssetType =
   | "pronunciation-reference"
   | "pacing-reference"
   | "demo-narration"
-  | "archival-audio";
+  | "archival-audio"
+  | "reference-only"
+  | "cloning-source";
 
 export interface ReferenceNarrationAnalysis {
   estimatedAveragePaceNote: string;
@@ -45,6 +81,12 @@ export interface ReferenceNarrationAsset {
   bitrateKbps: number | null;
   notes: string;
   assetType: ReferenceNarrationAssetType;
+  voiceSource: string;
+  permissionStatus: ConsentStatus;
+  permissionNotes: string;
+  intendedUse: string;
+  assignedCharacterId: string | null;
+  qualityFlags: string[];
   uploadedAt: string;
   analysis: ReferenceNarrationAnalysis;
 }
@@ -69,6 +111,20 @@ export interface SentenceItem {
   deliveryPreset: DeliveryPreset;
   pronunciationOverrides: Record<string, string>;
   sfxTag: string | null;
+  speakerCharacterId: string | null;
+  speakerName: string | null;
+  emotion: PerformanceEmotion;
+  performancePace: PerformancePace;
+  pitch: PerformancePitch;
+  energy: PerformanceEnergy;
+  pauseBeforeMs: number;
+  pauseAfterMs: number;
+  emphasisWords: string[];
+  stageDirections: string;
+  ambienceTags: string[];
+  generationStatus: "idle" | "generated" | "failed";
+  voiceEngineUsed: string | null;
+  generatedAt: string | null;
   audioPath: string | null;
 }
 
@@ -109,6 +165,19 @@ export interface ScriptLine {
   originalText: string;
   performanceText: string;
   speakerProfileId: string | null;
+  speakerCharacterId: string | null;
+  speakerName: string | null;
+  emotion: PerformanceEmotion;
+  pace: PerformancePace;
+  pitch: PerformancePitch;
+  energy: PerformanceEnergy;
+  pauseBeforeMs: number;
+  pauseAfterMs: number;
+  sfxTags: string[];
+  ambienceTags: string[];
+  directionNotes: string;
+  audioPath: string | null;
+  generationStatus: "idle" | "generated" | "failed";
   colorTag: string | null;
   pronunciationNotes: string[];
   pacingNote: string;
@@ -162,6 +231,99 @@ export interface RecordingWorkspace {
   takes: RecordingTake[];
 }
 
+export interface CharacterProfile {
+  id: string;
+  name: string;
+  shortName: string;
+  role: CharacterRole;
+  description: string;
+  personalityNotes: string;
+  performanceNotes: string;
+  defaultEmotion: PerformanceEmotion;
+  defaultPace: PerformancePace;
+  defaultPitch: PerformancePitch;
+  defaultEnergy: PerformanceEnergy;
+  defaultAccent: string;
+  defaultVoiceMode: VoiceMode;
+  assignedVoiceId: string | null;
+  referenceVoiceAssetIds: string[];
+  colourTag: string;
+  isArchived: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface VoiceProfile {
+  id: string;
+  displayName: string;
+  engineId: string;
+  mode: VoiceMode;
+  systemVoiceName: string | null;
+  cloneVoiceId: string | null;
+  linkedCharacterIds: string[];
+  referenceAssetIds: string[];
+  defaultEmotion: PerformanceEmotion;
+  defaultPace: PerformancePace;
+  defaultPitch: PerformancePitch;
+  defaultEnergy: PerformanceEnergy;
+  accentNotes: string;
+  pronunciationDictionary: Record<string, string>;
+  consentStatus: ConsentStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AudioSceneLine {
+  id: string;
+  chapterId: string;
+  sentenceId: string;
+  order: number;
+  speakerCharacterId: string | null;
+  speakerName: string | null;
+  text: string;
+  emotion: PerformanceEmotion;
+  pace: PerformancePace;
+  pitch: PerformancePitch;
+  energy: PerformanceEnergy;
+  pauseBeforeMs: number;
+  pauseAfterMs: number;
+  sfxTags: string[];
+  ambienceTags: string[];
+  directionNotes: string;
+  audioPath: string | null;
+  generationStatus: "idle" | "generated" | "failed";
+}
+
+export interface AudioScene {
+  id: string;
+  title: string;
+  chapterId: string;
+  orderedLines: AudioSceneLine[];
+  previewAudioPath: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SfxAsset {
+  id: string;
+  name: string;
+  tag: string;
+  category: string;
+  source: SfxSource;
+  filePath: string | null;
+  durationSeconds: number | null;
+  volume: number;
+  notes: string;
+}
+
+export interface VoiceEngineSettings {
+  defaultEngineId: string;
+  localVoiceServerUrl: string;
+  enableLocalCloning: boolean;
+  enableExperimentalVoiceConversion: boolean;
+  outputFormat: "wav";
+}
+
 export interface ProjectRecord {
   id: string;
   title: string;
@@ -174,6 +336,12 @@ export interface ProjectRecord {
   chapters: ChapterItem[];
   referenceNarrationAssets: ReferenceNarrationAsset[];
   primaryReferenceAssetId: string | null;
+  consentConfirmedForVoiceReferences: boolean;
+  characters: CharacterProfile[];
+  voiceProfiles: VoiceProfile[];
+  audioScenes: AudioScene[];
+  sfxLibrary: SfxAsset[];
+  voiceEngineSettings: VoiceEngineSettings;
   annotatedScript: AnnotatedScript;
   recordingWorkspace: RecordingWorkspace;
   generationStatus: {
