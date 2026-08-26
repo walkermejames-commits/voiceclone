@@ -47,8 +47,11 @@ next-env.d.ts
 /artifacts/
 /services/xtts_server/.venv*/
 /services/xtts_server/voices/
+/services/voice_server/.venv*/
+/services/voice_server/data/
 __pycache__/
 *.py[cod]
+.pytest_cache/
 
 # large local binaries
 *.iso
