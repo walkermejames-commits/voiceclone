@@ -15,7 +15,9 @@ async function includes(file, snippets) {
 
 await includes("lib/server/parser.ts", ["SPEAKER_COLON_PATTERN", "BRACKET_SPEAKER_PATTERN", "AT_SPEAKER_PATTERN"]);
 await includes("lib/server/voice-engines/registry.ts", ["windowsSystemSpeechEngine", "localClonePlaceholderEngine"]);
-await includes("lib/server/projects.ts", ["saveCharacter", "saveVoiceProfile", "generation-report.json", "consent-report.json"]);
+await includes("lib/server/voice-gateway/client.ts", ["/v1/synthesis", "waitForJob"]);
+await includes("lib/server/consent-policy.ts", ["evaluateConsentPolicy", "CONSENT_REQUIRED", "REFERENCE_PERMISSION_REQUIRED"]);
+await includes("lib/server/projects.ts", ["saveCharacter", "saveVoiceProfile", "generation-report.json", "consent-report.json", "enrollVoiceProfile"]);
 await includes("app/projects/[id]/cast/page.tsx", ["Characters and voices"]);
 await includes("app/projects/[id]/voice-lab/page.tsx", ["Consent gate"]);
 await includes("app/projects/[id]/scenes/page.tsx", ["Audio play builder"]);

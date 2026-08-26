@@ -126,6 +126,15 @@ export interface SentenceItem {
   voiceEngineUsed: string | null;
   generatedAt: string | null;
   audioPath: string | null;
+  generationConsentSnapshot: {
+    intendedUse: "enrollment" | "synthesis";
+    projectConsentConfirmed: boolean;
+    profileId: string;
+    profileConsentStatus: ConsentStatus;
+    assetIds: string[];
+    sourceHashes: string[];
+    evidenceReferences: string[];
+  } | null;
 }
 
 export interface ChapterItem {
@@ -269,6 +278,11 @@ export interface VoiceProfile {
   accentNotes: string;
   pronunciationDictionary: Record<string, string>;
   consentStatus: ConsentStatus;
+  consentConfirmedBy: string | null;
+  consentConfirmedAt: string | null;
+  consentExpiresAt: string | null;
+  consentRevokedAt: string | null;
+  consentEvidenceReference: string | null;
   createdAt: string;
   updatedAt: string;
 }
