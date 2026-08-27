@@ -10,6 +10,9 @@
     "typecheck": "tsc --noEmit",
     "doctor": "node scripts/doctor.mjs",
     "verify:audio-play": "node scripts/verify-audio-play.mjs",
+    "test:contract": "node --test tests/contract/wav-and-policy.test.mjs tests/contract/configuration-and-regression.test.mjs",
+    "test:gateway": "node --test tests/contract/gateway.blackbox.test.mjs",
+    "test:voice-gateway": "npm run test:contract && npm run test:gateway",
     "check": "npm run doctor && npm run verify:audio-play && npm run typecheck && npm run lint && npm run build"
   },
   "dependencies": {
