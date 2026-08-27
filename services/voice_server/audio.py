@@ -39,7 +39,7 @@ def _fail(message: str) -> None:
     raise GatewayError(INVALID_AUDIO, message)
 
 
-def parse_wav(data: bytes) -> WavInfo:
+def parse_wav(data: bytes, *, require_16bit: bool = True) -> WavInfo:
     if len(data) < 12:
         _fail("The audio file is too small to be a WAV container.")
     if data[:4] != RIFF or data[8:12] != WAVE:
@@ -74,8 +74,11 @@ def parse_wav(data: bytes) -> WavInfo:
     )
     if audio_format != PCM_FORMAT:
         _fail("Only PCM WAV audio is accepted.")
-    if bits_per_sample != 16 or block_align != channels * 2:
-        _fail("Only 16-bit PCM WAV audio is accepted.")
+    if require_16bit:
+        if bits_per_sample != 16 or block_align != channels * 2:
+            _fail("Only 16-bit PCM WAV audio is accepted.")
+    elif bits_per_sample not in {16, 24} or block_align != channels * (bits_per_sample // 8):
+        _fail("Only 16-bit or 24-bit PCM WAV audio is accepted.")
     if channels not in {1, 2}:
         _fail("WAV audio must be mono or stereo.")
     if sample_rate < 8000 or sample_rate > 48000:
@@ -90,7 +93,7 @@ def parse_wav(data: bytes) -> WavInfo:
     return WavInfo(
         sample_rate=sample_rate,
         channels=channels,
-        sample_width=2,
+        sample_width=bits_per_sample // 8,
         frame_count=frame_count,
         duration_ms=duration_ms,
         byte_length=len(data),
@@ -110,14 +113,29 @@ def wrap_pcm_wav(pcm: bytes, sample_rate: int, channels: int = 1, sample_width: 
     return buffer.getvalue()
 
 
+def _pack_sample(value: int, sample_width: int) -> bytes:
+    value = max(-32767, min(32767, value))
+    if sample_width == 2:
+        return struct.pack("<h", value)
+    scaled = value * 256
+    if scaled < 0:
+        scaled += 1 << 24
+    return bytes((scaled & 0xFF, (scaled >> 8) & 0xFF, (scaled >> 16) & 0xFF))
+
+
 def synthesize_tone(
     text: str,
     seed: int,
     sample_rate: int = 24000,
     max_duration_ms: int = 3000,
+    channels: int = 1,
+    bit_depth: int = 16,
 ) -> WavInfo:
+    sample_width = 3 if bit_depth == 24 else 2
     normalized = normalize_text(text)
-    digest = hashlib.sha256(f"{seed}\n{normalized}\n{sample_rate}".encode("utf-8")).digest()
+    digest = hashlib.sha256(
+        f"{seed}\n{normalized}\n{sample_rate}\n{channels}\n{bit_depth}".encode("utf-8")
+    ).digest()
     duration_ms = 400 + (int.from_bytes(digest[:2], "big") % 800)
     duration_ms = min(duration_ms, max_duration_ms)
     frame_count = max(1, int(sample_rate * duration_ms / 1000))
@@ -129,11 +147,11 @@ def synthesize_tone(
     for index in range(frame_count):
         envelope = min(index / fade, (frame_count - 1 - index) / fade, 1.0)
         value = int(amplitude * envelope * math.sin(2.0 * math.pi * frequency * index / sample_rate))
-        pcm.extend(struct.pack("<h", max(-32767, min(32767, value))))
+        packed = _pack_sample(value, sample_width)
+        pcm.extend(packed * channels)
 
-    wav_bytes = wrap_pcm_wav(bytes(pcm), sample_rate=sample_rate, channels=1, sample_width=2)
-    info = parse_wav(wav_bytes)
-    return info
+    wav_bytes = wrap_pcm_wav(bytes(pcm), sample_rate=sample_rate, channels=channels, sample_width=sample_width)
+    return parse_wav(wav_bytes, require_16bit=bit_depth == 16)
 
 
 def duration_within(info: WavInfo, minimum_ms: int, maximum_ms: int) -> None:

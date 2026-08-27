@@ -1,37 +1,115 @@
 from __future__ import annotations
 
-import re
 from datetime import datetime
 from typing import Any, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from services.voice_server import ENGINE_ID, ENGINE_REVISION, SERVICE_NAME, __version__
+from services.voice_server import API_VERSION, ENGINE_DISPLAY_NAME, ENGINE_ID, ENGINE_REVISION
+from services.voice_server.ids import HASH_RE, LANGUAGE_RE, VOICE_ID_RE
 
-SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,128}$")
-SAFE_PROJECT_RE = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
+FeatureStatus = Literal["supported", "unsupported", "planned"]
+EnrollmentState = Literal["pending", "ready", "failed", "revoked", "deleted"]
+JobState = Literal["queued", "running", "succeeded", "failed", "cancelled"]
+JobPhase = Literal[
+    "queued",
+    "validating",
+    "loading-engine",
+    "synthesizing",
+    "encoding",
+    "finalizing",
+    "complete",
+    "failed",
+    "cancelled",
+]
+AllowedUse = Literal["local-synthesis", "evaluation", "performance-transfer", "export"]
+RevocationState = Literal["active", "revoked"]
 NEUTRAL_CONTROL_VALUES = {"", "neutral", "normal", "none", "default"}
-JobStatus = Literal["queued", "running", "succeeded", "failed", "cancelled"]
-ConsentStatus = Literal["confirmed", "denied", "revoked", "reference-only", "unknown"]
-AllowedUse = Literal["enrollment", "synthesis", "evaluation", "export"]
 
 
 class GatewayModel(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
-class ConsentRecord(GatewayModel):
-    subjectName: str = Field(min_length=1, max_length=200)
-    subjectRole: Literal["voice-owner", "performer"] = "voice-owner"
-    confirmedBy: str = Field(min_length=1, max_length=200)
-    confirmedAt: datetime
-    evidenceReference: str = Field(min_length=1, max_length=500)
-    allowedUses: list[AllowedUse] = Field(min_length=1, max_length=8)
-    expiresAt: datetime | None = None
-    status: ConsentStatus = "confirmed"
-    revoked: bool = False
+class FeatureSupport(GatewayModel):
+    status: FeatureStatus
+    notes: str | None = None
+
+
+class EngineIdentity(GatewayModel):
+    engineId: str
+    revision: str
+
+
+class QueueDepth(GatewayModel):
+    queued: int
+    running: int
+    concurrencyLimit: int
+
+
+class HealthResponse(GatewayModel):
+    apiVersion: str
+    serviceVersion: str
+    ready: bool
+    engineReady: bool
+    engineId: str
+    engineRevision: str | None = None
+    device: str
+    queue: QueueDepth
+    serverTime: datetime
+
+
+class FeatureMatrix(GatewayModel):
+    cloning: FeatureSupport
+    emotion: FeatureSupport
+    pace: FeatureSupport
+    pitch: FeatureSupport
+    energy: FeatureSupport
+    stylePrompt: FeatureSupport
+    guidePerformance: FeatureSupport
+    languages: list[str]
+    streaming: FeatureSupport
+    diarization: FeatureSupport
+    extensions: dict[str, Any] | None = None
+
+
+class EngineCapabilities(GatewayModel):
+    engineId: str
+    displayName: str
+    revision: str | None = None
+    ready: bool
+    capabilities: FeatureMatrix
+
+
+class CapabilitiesResponse(GatewayModel):
+    apiVersion: str
+    engines: list[EngineCapabilities]
+
+
+class Revocation(GatewayModel):
+    state: RevocationState
     revokedAt: datetime | None = None
-    notes: str = Field(default="", max_length=1000)
+    reason: str | None = None
+
+
+class ConsentRecord(GatewayModel):
+    subject: str = Field(min_length=1)
+    confirmer: str = Field(min_length=1)
+    confirmedAt: datetime
+    evidenceReference: str = Field(min_length=1)
+    allowedUses: list[AllowedUse] = Field(min_length=1)
+    expiresAt: datetime
+    revocation: Revocation
+    sourceHashes: list[str] = Field(min_length=1)
+
+    @field_validator("sourceHashes")
+    @classmethod
+    def validate_hashes(cls, value: list[str]) -> list[str]:
+        for item in value:
+            if not HASH_RE.fullmatch(item):
+                raise ValueError("sourceHashes must be lowercase SHA-256 hex digests.")
+        return value
 
     @field_validator("allowedUses")
     @classmethod
@@ -41,250 +119,165 @@ class ConsentRecord(GatewayModel):
         return value
 
 
-class ConsentSnapshot(GatewayModel):
-    status: ConsentStatus
-    allowedUses: list[AllowedUse]
-    expiresAt: datetime | None
-    revoked: bool
-    sourceHashes: list[str]
+class PauseControl(GatewayModel):
+    afterText: str = Field(min_length=1, max_length=200)
+    durationMs: int = Field(ge=0, le=10000)
 
 
-class SynthesisControls(GatewayModel):
-    emotion: str | None = None
-    pace: str | None = None
-    pitch: str | None = None
-    energy: str | None = None
-    stylePrompt: str | None = None
-    guidePerformance: bool | None = None
+class RequestedControls(GatewayModel):
+    emotion: str
+    pace: str
+    pitch: str
+    energy: str
+    stylePrompt: str | None = Field(default=None, max_length=1000)
+    pauses: list[PauseControl] | None = Field(default=None, max_length=100)
+    emphasis: list[str] | None = Field(default=None, max_length=100)
+    pronunciation: dict[str, str] | None = None
 
 
 class OutputRequirements(GatewayModel):
-    format: Literal["wav"] = "wav"
-    sampleRate: int = 24000
-    channels: Literal[1] = 1
+    format: Literal["wav"]
+    sampleRateHz: Literal[16000, 22050, 24000, 44100, 48000]
+    channels: Literal[1, 2]
+    bitDepth: Literal[16, 24]
 
 
 class SynthesisRequest(GatewayModel):
-    requestId: str = Field(min_length=8, max_length=128)
+    requestId: UUID
     projectId: str = Field(min_length=1, max_length=128)
-    voiceId: str = Field(min_length=8, max_length=128)
-    text: str = Field(min_length=1, max_length=4000)
-    language: str = "en"
+    voiceId: str
+    text: str = Field(min_length=1, max_length=10000)
+    language: str
     seed: int = Field(ge=0, le=2_147_483_647)
-    controls: SynthesisControls = Field(default_factory=SynthesisControls)
-    output: OutputRequirements = Field(default_factory=OutputRequirements)
+    controls: RequestedControls
+    output: OutputRequirements
+    mode: Literal["directed-tts", "performance-transfer"] = "directed-tts"
+    extensions: dict[str, Any] | None = None
 
-    @field_validator("requestId", "voiceId")
+    @field_validator("voiceId")
     @classmethod
-    def validate_ids(cls, value: str) -> str:
-        if not SAFE_ID_RE.fullmatch(value):
-            raise ValueError("IDs must be 8-128 URL-safe characters.")
+    def validate_voice(cls, value: str) -> str:
+        if not VOICE_ID_RE.fullmatch(value):
+            raise ValueError("voiceId is not a valid voice identifier.")
         return value
 
-    @field_validator("projectId")
+    @field_validator("language")
     @classmethod
-    def validate_project(cls, value: str) -> str:
-        if not SAFE_PROJECT_RE.fullmatch(value):
-            raise ValueError("projectId contains unsupported characters.")
+    def validate_language(cls, value: str) -> str:
+        if not LANGUAGE_RE.fullmatch(value):
+            raise ValueError("language must be a BCP-47 tag.")
         return value
 
 
-class QueueHealth(GatewayModel):
-    depth: int
-    running: int
-    maxConcurrency: int
-    maxDepth: int
+class AppliedControls(GatewayModel):
+    accepted: dict[str, Any]
+    approximated: dict[str, Any]
+    ignored: dict[str, Any]
+    rejected: dict[str, Any]
 
 
-class EngineHealth(GatewayModel):
-    id: str
-    displayName: str
-    kind: str
-    ready: bool
-    device: str
-    revision: str
+class Timings(GatewayModel):
+    queuedMs: int = Field(ge=0)
+    executionMs: int = Field(ge=0)
+    totalMs: int = Field(ge=0)
 
 
-class BindHealth(GatewayModel):
-    host: str
-    loopback: bool
-
-
-class HealthResponse(GatewayModel):
-    ok: bool
-    status: Literal["ready", "degraded", "unavailable"]
-    version: str = __version__
-    service: str = SERVICE_NAME
-    engine: EngineHealth
-    device: str
-    queue: QueueHealth
-    bind: BindHealth
-
-
-class OutputCapability(GatewayModel):
-    formats: list[str]
-    codec: str
+class OutputMetadata(GatewayModel):
+    format: Literal["wav"]
+    sampleRateHz: int
     channels: int
-    defaultSampleRate: int
-    sampleRates: list[int]
-
-
-class CapabilitiesResponse(GatewayModel):
-    engineId: str
-    engineKind: str
-    engineRevision: str
-    displayName: str
-    description: str
-    supportsCloning: bool
-    supportsEmotion: bool
-    supportsPace: bool
-    supportsPitch: bool
-    supportsEnergy: bool
-    supportsStylePrompt: bool
-    supportsGuidePerformance: bool
-    supportsStreaming: bool
-    supportsDiarization: bool
-    languages: list[str]
-    output: OutputCapability
-
-
-class SampleReceipt(GatewayModel):
-    sampleId: str
+    bitDepth: int
+    durationMs: int = Field(ge=0)
     sha256: str
-    durationMs: int
-    sampleRate: int
-    channels: int
-    byteLength: int
+    bytes: int = Field(ge=44)
 
 
-class VoiceResponse(GatewayModel):
-    voiceId: str
-    profileName: str
-    status: Literal["ready", "deleted"]
+class GenerationManifest(GatewayModel):
+    engine: EngineIdentity
+    sourceHashes: list[str]
+    consentReference: str | None = None
+    seed: int | None = None
+    requestedControls: RequestedControls
+    appliedControls: AppliedControls
+    timings: Timings
+    output: OutputMetadata
     createdAt: datetime
-    updatedAt: datetime
-    engineId: str
-    engineKind: str
-    sampleCount: int
-    sourceHashes: list[str]
-    samples: list[SampleReceipt]
-    consent: ConsentSnapshot
-    capabilities: CapabilitiesResponse
-
-
-class VoiceDeleteResponse(GatewayModel):
-    voiceId: str
-    deleted: bool
-    status: Literal["deleted"]
-    deletedAt: datetime
-    sourceHashes: list[str]
 
 
 class JobProgress(GatewayModel):
+    phase: JobPhase
     percent: int = Field(ge=0, le=100)
-    stage: str
-    message: str
+    message: str | None = None
 
 
-class JobError(GatewayModel):
+class GatewayErrorModel(GatewayModel):
     code: str
     message: str
+    retryable: bool
+    details: dict[str, Any] | None = None
 
 
-class OutputManifest(GatewayModel):
-    format: str
-    codec: str
-    sampleRate: int
-    channels: int
-    sampleWidth: int
-    durationMs: int
-    sha256: str
-    byteLength: int
-
-
-class ControlReport(GatewayModel):
-    requested: dict[str, Any]
-    applied: dict[str, Any]
-    ignored: list[str]
-
-
-class TimingReport(GatewayModel):
-    queueMs: int
-    inferenceMs: int
-    totalMs: int
-
-
-class JobResult(GatewayModel):
-    engineId: str
-    engineKind: str
-    engineRevision: str
-    modelName: str
-    modelRevision: str
-    device: str
-    seed: int
-    language: str
-    textSha256: str
-    sourceHashes: list[str]
-    output: OutputManifest
-    controls: ControlReport
-    timings: TimingReport
-    consent: ConsentSnapshot
-
-
-class JobResponse(GatewayModel):
+class JobResource(GatewayModel):
     jobId: str
-    requestId: str
-    projectId: str
-    voiceId: str
-    status: JobStatus
+    requestId: UUID
+    state: JobState
     progress: JobProgress
+    cancellationRequestedAt: datetime | None = None
+    error: GatewayErrorModel | None = None
+    manifest: GenerationManifest | None = None
+    createdAt: datetime
+    startedAt: datetime | None = None
+    completedAt: datetime | None = None
+    updatedAt: datetime
+
+
+class VoiceResource(GatewayModel):
+    voiceId: str
+    profileName: str
+    enrollmentState: EnrollmentState
+    engine: EngineIdentity
+    sourceHashes: list[str]
+    consent: ConsentRecord
+    capabilitySnapshot: EngineCapabilities | None = None
     createdAt: datetime
     updatedAt: datetime
-    startedAt: datetime | None = None
-    finishedAt: datetime | None = None
-    error: JobError | None = None
-    result: JobResult | None = None
 
 
-def default_capabilities(sample_rate: int = 24000) -> CapabilitiesResponse:
-    return CapabilitiesResponse(
-        engineId=ENGINE_ID,
-        engineKind="fake",
-        engineRevision=ENGINE_REVISION,
-        displayName="Deterministic fake tone engine",
-        description=(
-            "Contract-test engine that emits a synthetic PCM tone. "
-            "It does not clone, imitate, or convert voices."
-        ),
-        supportsCloning=False,
-        supportsEmotion=False,
-        supportsPace=False,
-        supportsPitch=False,
-        supportsEnergy=False,
-        supportsStylePrompt=False,
-        supportsGuidePerformance=False,
-        supportsStreaming=False,
-        supportsDiarization=False,
+class DeletionAudit(GatewayModel):
+    voiceId: str
+    outcome: Literal["deleted", "already-deleted"]
+    revokedAt: datetime
+    affectedJobIds: list[str]
+
+
+def fake_feature_matrix() -> FeatureMatrix:
+    unsupported = FeatureSupport(
+        status="unsupported",
+        notes="The fake engine records this control as ignored or rejects non-default optional values.",
+    )
+    return FeatureMatrix(
+        cloning=FeatureSupport(status="unsupported", notes="Enrollment stores hashes; synthesis is a synthetic tone."),
+        emotion=unsupported,
+        pace=unsupported,
+        pitch=unsupported,
+        energy=unsupported,
+        stylePrompt=FeatureSupport(status="unsupported", notes="Non-empty stylePrompt is rejected."),
+        guidePerformance=FeatureSupport(status="planned", notes="Reserved for a later performance-transfer adapter."),
         languages=["en"],
-        output=OutputCapability(
-            formats=["wav"],
-            codec="pcm_s16le",
-            channels=1,
-            defaultSampleRate=sample_rate,
-            sampleRates=[sample_rate],
-        ),
+        streaming=FeatureSupport(status="unsupported", notes="Jobs return complete WAV artifacts."),
+        diarization=FeatureSupport(status="planned", notes="Reserved; not implemented in Sprint 0."),
     )
 
 
-def requested_control_names(controls: SynthesisControls) -> list[str]:
-    requested: list[str] = []
-    for name in ("emotion", "pace", "pitch", "energy", "stylePrompt"):
-        value = getattr(controls, name)
-        if value is None:
-            continue
-        if isinstance(value, str) and value.strip().lower() in NEUTRAL_CONTROL_VALUES:
-            continue
-        requested.append(name)
-    if controls.guidePerformance:
-        requested.append("guidePerformance")
-    return requested
+def fake_engine_capabilities(ready: bool = True) -> EngineCapabilities:
+    return EngineCapabilities(
+        engineId=ENGINE_ID,
+        displayName=ENGINE_DISPLAY_NAME,
+        revision=ENGINE_REVISION,
+        ready=ready,
+        capabilities=fake_feature_matrix(),
+    )
+
+
+def fake_capabilities_response(ready: bool = True) -> CapabilitiesResponse:
+    return CapabilitiesResponse(apiVersion=API_VERSION, engines=[fake_engine_capabilities(ready)])

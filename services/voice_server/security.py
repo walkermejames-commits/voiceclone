@@ -8,7 +8,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 
 from services.voice_server.config import Settings
-from services.voice_server.errors import LIMIT_EXCEEDED, UNAUTHORIZED, GatewayError, error_response
+from services.voice_server.errors import INVALID_REQUEST, PAYLOAD_TOO_LARGE, GatewayError, error_response
 
 logger = logging.getLogger("voice_server")
 
@@ -20,7 +20,12 @@ def require_token(request: Request, settings: Settings) -> None:
     if provided is None:
         provided = request.headers.get(settings.token_header.lower())
     if provided != settings.token:
-        raise GatewayError(UNAUTHORIZED, "Missing or invalid authentication token.")
+        raise GatewayError(
+            INVALID_REQUEST,
+            "Missing or invalid authentication token.",
+            status_code=401,
+            retryable=False,
+        )
 
 
 class RequestLimitMiddleware(BaseHTTPMiddleware):
@@ -34,9 +39,9 @@ class RequestLimitMiddleware(BaseHTTPMiddleware):
             try:
                 size = int(length)
             except ValueError:
-                return error_response(LIMIT_EXCEEDED, "The request is too large.")
+                return error_response(PAYLOAD_TOO_LARGE, "The request is too large.")
             if size > self._settings.max_request_bytes:
-                return error_response(LIMIT_EXCEEDED, "The request is too large.")
+                return error_response(PAYLOAD_TOO_LARGE, "The request is too large.")
         return await call_next(request)
 
 

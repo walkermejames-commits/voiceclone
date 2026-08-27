@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from services.voice_server.audio import sha256_hex
 from services.voice_server.tests.helpers import assert_error, consent_json, enroll, pcm_tone, synthesis_body
 
 
@@ -9,10 +10,10 @@ def test_too_many_samples(client_factory):
     files = [("samples", (f"clip{index}.wav", wav, "audio/wav")) for index in range(3)]
     response = client.post(
         "/v1/voices",
-        data={"profileName": "Too Many", "consentRecord": consent_json()},
+        data={"profileName": "Too Many", "consentRecord": consent_json([sha256_hex(wav)] * 3)},
         files=files,
     )
-    assert_error(response, "LIMIT_EXCEEDED", 413)
+    assert_error(response, "PAYLOAD_TOO_LARGE", 413)
 
 
 def test_sample_byte_limit(client_factory):
@@ -21,10 +22,10 @@ def test_sample_byte_limit(client_factory):
     assert len(wav) > 8000
     response = client.post(
         "/v1/voices",
-        data={"profileName": "Huge", "consentRecord": consent_json()},
+        data={"profileName": "Huge", "consentRecord": consent_json([sha256_hex(wav)])},
         files=[("samples", ("clip.wav", wav, "audio/wav"))],
     )
-    assert_error(response, "LIMIT_EXCEEDED", 413)
+    assert_error(response, "PAYLOAD_TOO_LARGE", 413)
 
 
 def test_text_limit(client_factory):
@@ -34,14 +35,14 @@ def test_text_limit(client_factory):
         "/v1/synthesis",
         json=synthesis_body(voice["voiceId"], text="this text is definitely too long"),
     )
-    assert_error(response, "LIMIT_EXCEEDED", 413)
+    assert_error(response, "PAYLOAD_TOO_LARGE", 413)
 
 
 def test_content_length_limit(client_factory):
     _app, client, settings = client_factory(max_request_bytes=1024)
     response = client.post(
         "/v1/synthesis",
-        json=synthesis_body("0" * 32, text="x" * 2000),
+        json=synthesis_body("voice_abcdefghijklmno", text="x" * 20),
         headers={"content-length": str(settings.max_request_bytes + 10)},
     )
-    assert_error(response, "LIMIT_EXCEEDED", 413)
+    assert_error(response, "PAYLOAD_TOO_LARGE", 413)

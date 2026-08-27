@@ -29,15 +29,17 @@ def test_same_normalized_request_is_byte_identical():
 
 
 def test_http_audio_matches_engine_bytes(app_client):
+    import uuid
+
     _app, client, _settings = app_client
     voice = enroll(client).json()
     first = client.post(
         "/v1/synthesis",
-        json=synthesis_body(voice["voiceId"], requestId="req-wav-1", text="Same line", seed=99),
+        json=synthesis_body(voice["voiceId"], requestId=str(uuid.uuid4()), text="Same line", seed=99),
     )
     second = client.post(
         "/v1/synthesis",
-        json=synthesis_body(voice["voiceId"], requestId="req-wav-2", text="Same line", seed=99),
+        json=synthesis_body(voice["voiceId"], requestId=str(uuid.uuid4()), text="Same line", seed=99),
     )
     wait_job(client, first.json()["jobId"])
     wait_job(client, second.json()["jobId"])

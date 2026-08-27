@@ -20,7 +20,7 @@ This engine does **not** clone, imitate, or convert voices. It enrolls consented
 | `DELETE` | `/v1/jobs/{jobId}` | Cancellation request |
 | `GET` | `/v1/jobs/{jobId}/audio` | `audio/wav` after success |
 
-Duplicate `requestId` values replay the original job when the payload fingerprint matches. A reused `requestId` with a different payload returns `IDEMPOTENCY_CONFLICT`.
+Duplicate `requestId` values replay the original job with HTTP 200 when the normalized payload matches. A reused `requestId` with different content returns `409 REQUEST_ID_CONFLICT`. New jobs return HTTP 202. Cancellation of a queued or running job returns HTTP 202; a succeeded or failed job returns `409 JOB_TERMINAL`.
 
 ## Windows PowerShell setup
 
@@ -37,7 +37,7 @@ Generate a local shared token (optional on loopback, required for any non-loopba
 
 ```powershell
 $env:VOICE_SERVER_HOST = "127.0.0.1"
-$env:VOICE_SERVER_PORT = "8090"
+$env:VOICE_SERVER_PORT = "8020"
 $env:VOICE_SERVER_TOKEN = [guid]::NewGuid().ToString("N")
 $env:VOICE_SERVER_ALLOW_ORIGINS = "http://localhost:3000,http://127.0.0.1:3000"
 $env:VOICE_SERVER_DATA_ROOT = "$PWD\services\voice_server\data"
@@ -49,7 +49,7 @@ Run:
 python -m services.voice_server
 ```
 
-The process binds to loopback on port 8090 by default. Send the token with header `X-ChipVoice-Token` whenever `VOICE_SERVER_TOKEN` is set.
+The process binds to loopback on port 8020 by default. `GET /v1/health` is unauthenticated. Every other `/v1` route requires `X-ChipVoice-Token` whenever `VOICE_SERVER_TOKEN` is set. Non-loopback binds refuse to start without a token.
 
 ## Tests
 
@@ -65,21 +65,20 @@ Do not install Coqui TTS, PyTorch, or other speech-model packages for this servi
 | Variable | Default | Purpose |
 | --- | --- | --- |
 | `VOICE_SERVER_HOST` | `127.0.0.1` | Bind address. Non-loopback requires a token. |
-| `VOICE_SERVER_PORT` | `8090` | Listen port |
+| `VOICE_SERVER_PORT` | `8020` | Listen port |
 | `VOICE_SERVER_TOKEN` | empty | Shared-secret header value |
 | `VOICE_SERVER_TOKEN_HEADER` | `X-ChipVoice-Token` | Authentication header name |
 | `VOICE_SERVER_ALLOW_ORIGINS` | `http://localhost:3000,http://127.0.0.1:3000` | Explicit CORS allowlist. `*` is rejected. |
 | `VOICE_SERVER_DATA_ROOT` | `services/voice_server/data` | Atomic profile/job storage root |
-| `VOICE_SERVER_ENGINE` | `fake-tone` | Only `fake-tone` is implemented |
-| `VOICE_SERVER_MAX_TEXT_CHARS` | `4000` | Synthesis text limit |
-| `VOICE_SERVER_MAX_SAMPLES` | `5` | Enrollment file count |
-| `VOICE_SERVER_MAX_SAMPLE_BYTES` | `10485760` | Per-file upload limit |
-| `VOICE_SERVER_MAX_UPLOAD_BYTES` | `15728640` | Total sample upload limit |
-| `VOICE_SERVER_MAX_REQUEST_BYTES` | `16777216` | Request `Content-Length` limit |
+| `VOICE_SERVER_ENGINE` | `fake` | Only `fake` is implemented |
+| `VOICE_SERVER_MAX_TEXT_CHARS` | `10000` | Synthesis text limit |
+| `VOICE_SERVER_MAX_SAMPLES` | `10` | Enrollment file count (contract cap) |
+| `VOICE_SERVER_MAX_SAMPLE_BYTES` | `26214400` | Per-file upload limit |
+| `VOICE_SERVER_MAX_UPLOAD_BYTES` | `104857600` | Total sample upload limit |
+| `VOICE_SERVER_MAX_REQUEST_BYTES` | `104857600` | Request `Content-Length` limit |
 | `VOICE_SERVER_MAX_QUEUE` | `8` | Bounded job queue depth |
-| `VOICE_SERVER_MAX_CONCURRENCY` | `1` | Worker concurrency |
-| `VOICE_SERVER_JOB_TIMEOUT_SECONDS` | `30` | Per-job timeout |
-| `VOICE_SERVER_SAMPLE_RATE` | `24000` | Output sample rate |
+| `VOICE_SERVER_MAX_CONCURRENCY` | `1` | Worker threads actually started (max 32) |
+| `VOICE_SERVER_JOB_TIMEOUT_SECONDS` | `30` | Cooperative per-job timeout |
 | `VOICE_SERVER_MAX_OUTPUT_MS` | `3000` | Fake WAV duration cap |
 | `VOICE_SERVER_MIN_SAMPLE_DURATION_MS` | `100` | Enrollment duration floor |
 | `VOICE_SERVER_MAX_SAMPLE_DURATION_MS` | `60000` | Enrollment duration ceiling |
@@ -93,30 +92,31 @@ Do not install Coqui TTS, PyTorch, or other speech-model packages for this servi
 - Uploads are streamed into quarantine and promoted only after PCM WAV validation.
 - IDs and stored filenames are server-generated. Client paths are ignored.
 - Source and output bytes are hashed with SHA-256.
-- API errors use `{ "error": { "code", "message" } }` and do not include filesystem paths.
-- Consent must be a structured record. Expired, denied, revoked, unknown, and reference-only records are rejected.
+- API errors use `{ "error": { "code", "message", "retryable" } }` and do not include filesystem paths.
+- Path parameters `voiceId` (`^voice_[A-Za-z0-9_-]{8,128}$`) and `jobId` (`^job_[A-Za-z0-9_-]{8,128}$`) are validated before any filesystem join.
+- Consent must match the canonical record: `subject`, `confirmer`, `confirmedAt`, `evidenceReference`, `allowedUses`, `expiresAt`, `revocation`, and `sourceHashes`. Expired consent is `CONSENT_REQUIRED`; revoked consent is `CONSENT_REVOKED`.
 
 ## Consent record
 
-`consentRecord` is a JSON object field in the enrollment multipart body:
+`consentRecord` is a JSON object field in the enrollment multipart body. `sourceHashes` must be the SHA-256 digests of the uploaded sample bytes.
 
 ```json
 {
-  "subjectName": "Voice owner",
-  "subjectRole": "voice-owner",
-  "confirmedBy": "studio-operator",
-  "confirmedAt": "2026-08-26T12:00:00+00:00",
+  "subject": "Voice owner",
+  "confirmer": "studio-operator",
+  "confirmedAt": "2026-08-26T12:00:00Z",
   "evidenceReference": "studio://consent/voice-owner",
-  "allowedUses": ["enrollment", "synthesis"],
-  "expiresAt": "2027-08-26T12:00:00+00:00",
-  "status": "confirmed",
-  "revoked": false,
-  "notes": ""
+  "allowedUses": ["local-synthesis", "evaluation"],
+  "expiresAt": "2027-08-26T12:00:00Z",
+  "revocation": { "state": "active", "revokedAt": null, "reason": null },
+  "sourceHashes": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
 }
 ```
 
-Enrollment requires `status=confirmed`, `revoked=false`, `enrollment` in `allowedUses`, and a non-expired `expiresAt`. Synthesis requires the stored record to still allow `synthesis`.
-
 ## Fake audio
 
-Output is a RIFF/WAVE PCM 16-bit mono file at 24 kHz. Duration is bounded and derived from the normalized text plus integer seed, so the same request is byte-identical. The signal is a synthetic tone, not a recording or imitation of the enrolled speaker.
+Output is a RIFF/WAVE PCM file at the requested `sampleRateHz`, `channels`, and `bitDepth`. Duration is bounded and derived from the normalized text plus integer seed. The signal is a synthetic tone, not a recording or imitation of the enrolled speaker.
+
+## Synthesis timeout limitation
+
+`VOICE_SERVER_JOB_TIMEOUT_SECONDS` is enforced at cooperative checkpoints: before adapter invocation and after the adapter returns. A blocking in-process adapter cannot be forcibly interrupted from another thread, so a hung adapter may overrun the timeout until it returns. When the checkpoint fires, the job fails with `ENGINE_UNAVAILABLE` (`retryable: true`) and no audio is exposed. Process-isolated adapters can replace this later.
