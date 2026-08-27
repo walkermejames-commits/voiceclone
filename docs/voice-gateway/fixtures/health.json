@@ -1,0 +1,1 @@
+{"ok":true,"status":"ready","version":"1.0.0","service":"chipvoice-voice-gateway","device":"cpu","engine":{"id":"fake-tone","displayName":"Deterministic fake tone engine","kind":"fake","ready":true,"device":"cpu","revision":"fake-1"},"queue":{"depth":0,"running":0,"maxConcurrency":1,"maxDepth":8},"bind":{"host":"127.0.0.1","loopback":true}}

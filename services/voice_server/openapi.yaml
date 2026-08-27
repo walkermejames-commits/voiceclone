@@ -1,0 +1,447 @@
+openapi: 3.1.0
+info:
+  title: ChipVoice Local Voice Gateway
+  version: 1.0.0
+  description: |
+    Model-neutral, local-first API for consented voice enrollment and asynchronous
+    WAV synthesis. The server binds to loopback by default. Clients must use
+    capability discovery and must not infer support from request fields.
+servers:
+  - url: http://127.0.0.1:8020/v1
+    description: Default loopback deployment
+security:
+  - LocalGatewayToken: []
+paths:
+  /health:
+    get:
+      operationId: getHealth
+      summary: Return gateway readiness and queue state
+      security: []
+      responses:
+        '200':
+          description: Gateway process is reachable; readiness is represented in the body.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/HealthResponse' }
+              example:
+                apiVersion: '1.0.0'
+                serviceVersion: '0.1.0'
+                ready: true
+                engineReady: true
+                engineId: fake
+                engineRevision: fake-1
+                device: cpu
+                queue: { queued: 0, running: 0, concurrencyLimit: 1 }
+                serverTime: '2026-08-26T12:00:00Z'
+  /capabilities:
+    get:
+      operationId: getCapabilities
+      summary: Discover truthful per-engine feature support
+      responses:
+        '200':
+          description: Installed engines and their current capabilities
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CapabilitiesResponse' }
+  /voices:
+    post:
+      operationId: createVoice
+      summary: Enroll one consented voice profile from one or more samples
+      description: |
+        All uploaded samples are server-owned after acceptance. The gateway hashes
+        originals before engine processing. A revoked, expired, or incomplete consent
+        record must be rejected with CONSENT_REQUIRED or CONSENT_REVOKED.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [profileName, consentRecord, samples]
+              properties:
+                profileName: { type: string, minLength: 1, maxLength: 120 }
+                consentRecord:
+                  description: JSON-encoded ConsentRecord.
+                  type: string
+                  contentMediaType: application/json
+                samples:
+                  type: array
+                  minItems: 1
+                  maxItems: 10
+                  items: { type: string, format: binary }
+                engineId:
+                  type: string
+                  description: Optional requested engine; the server selects its configured default when omitted.
+            encoding:
+              consentRecord: { contentType: application/json }
+      responses:
+        '201':
+          description: Profile accepted; enrollment may still be analysing.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VoiceResource' }
+        '400': { $ref: '#/components/responses/InvalidRequest' }
+        '409': { $ref: '#/components/responses/ConsentRequired' }
+        '413': { $ref: '#/components/responses/PayloadTooLarge' }
+        '422': { $ref: '#/components/responses/InvalidAudio' }
+  /voices/{voiceId}:
+    parameters: [{ $ref: '#/components/parameters/VoiceId' }]
+    get:
+      operationId: getVoice
+      summary: Get enrollment state and immutable source metadata
+      responses:
+        '200':
+          description: Voice resource
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/VoiceResource' }
+        '404': { $ref: '#/components/responses/VoiceNotFound' }
+    delete:
+      operationId: deleteVoice
+      summary: Revoke and delete a local voice profile
+      description: Deletion is idempotent. The audit result records affected jobs and artifacts; it never exposes filesystem paths.
+      responses:
+        '200':
+          description: Deletion/revocation audit result
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeletionAudit' }
+        '404': { $ref: '#/components/responses/VoiceNotFound' }
+  /synthesis:
+    post:
+      operationId: createSynthesisJob
+      summary: Queue a deterministic, cancellable synthesis job
+      description: |
+        `requestId` is an idempotency key scoped to this gateway. Repeating the exact
+        request returns the original job with 200. Reusing it with different normalized
+        content returns 409 REQUEST_ID_CONFLICT. A job persists before work begins.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SynthesisRequest' }
+            example:
+              requestId: 018f6d53-9176-7b9a-9c4f-245a0a2de890
+              projectId: project_01
+              voiceId: voice_01HZY2Y3T3MZ4K0S9Y6R2A1BCD
+              text: The lane was empty when Mara reached the gate.
+              language: en
+              seed: 12345
+              controls:
+                emotion: warm
+                pace: normal
+                pitch: normal
+                energy: normal
+                pauses: [{ afterText: 'gate', durationMs: 300 }]
+                emphasis: [Mara]
+                stylePrompt: calm audiobook narrator
+              output: { format: wav, sampleRateHz: 24000, channels: 1, bitDepth: 16 }
+      responses:
+        '202':
+          description: A new job was accepted.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JobResource' }
+        '200':
+          description: Idempotent replay of an existing job.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JobResource' }
+        '409': { $ref: '#/components/responses/RequestIdConflict' }
+        '422': { $ref: '#/components/responses/CapabilityUnsupported' }
+        '503': { $ref: '#/components/responses/EngineUnavailable' }
+  /jobs/{jobId}:
+    parameters: [{ $ref: '#/components/parameters/JobId' }]
+    get:
+      operationId: getJob
+      summary: Get durable job state, progress, and completion manifest
+      responses:
+        '200':
+          description: Job resource
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JobResource' }
+        '404': { $ref: '#/components/responses/JobNotFound' }
+    delete:
+      operationId: cancelJob
+      summary: Request job cancellation
+      description: Cancellation is idempotent. Queued jobs become cancelled promptly; running jobs transition after the adapter's safe cancellation point.
+      responses:
+        '202':
+          description: Cancellation requested or job already cancelled
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JobResource' }
+        '409': { $ref: '#/components/responses/JobTerminal' }
+        '404': { $ref: '#/components/responses/JobNotFound' }
+  /jobs/{jobId}/audio:
+    parameters: [{ $ref: '#/components/parameters/JobId' }]
+    get:
+      operationId: getJobAudio
+      summary: Retrieve completed audio as a parseable WAV file
+      responses:
+        '200':
+          description: RIFF/WAVE PCM audio. Content-Length and ETag (the output SHA-256) are required.
+          headers:
+            ETag: { schema: { type: string }, description: Output SHA-256 in quotes. }
+            Content-Length: { schema: { type: integer, minimum: 44 } }
+          content:
+            audio/wav:
+              schema: { type: string, format: binary }
+        '404': { $ref: '#/components/responses/JobNotFound' }
+        '409': { $ref: '#/components/responses/JobNotReady' }
+components:
+  securitySchemes:
+    LocalGatewayToken:
+      type: apiKey
+      in: header
+      name: X-ChipVoice-Token
+      description: Required whenever the service is bound beyond loopback; deployments may require it on loopback too.
+  parameters:
+    VoiceId:
+      name: voiceId
+      in: path
+      required: true
+      schema: { type: string, pattern: '^voice_[A-Za-z0-9_-]{8,128}$' }
+    JobId:
+      name: jobId
+      in: path
+      required: true
+      schema: { type: string, pattern: '^job_[A-Za-z0-9_-]{8,128}$' }
+  responses:
+    InvalidRequest: { description: Invalid request, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+    PayloadTooLarge: { description: Upload limit exceeded, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+    InvalidAudio: { description: Audio could not be validated, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' }, example: { error: { code: INVALID_AUDIO, message: Sample is not a decodable audio stream., retryable: false } } } } }
+    ConsentRequired: { description: Consent is incomplete or expired, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+    VoiceNotFound: { description: Voice does not exist, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+    RequestIdConflict: { description: requestId was reused for different content, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+    CapabilityUnsupported: { description: Requested control is not supported by the selected engine, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+    EngineUnavailable: { description: Engine is unavailable, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+    JobNotFound: { description: Job does not exist, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+    JobNotReady: { description: Job has not succeeded, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+    JobTerminal: { description: Job is already terminal, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorResponse' } } } }
+  schemas:
+    HealthResponse:
+      type: object
+      required: [apiVersion, serviceVersion, ready, engineReady, engineId, device, queue, serverTime]
+      properties:
+        apiVersion: { type: string }
+        serviceVersion: { type: string }
+        ready: { type: boolean, description: False when the process is reachable but cannot accept work. }
+        engineReady: { type: boolean }
+        engineId: { type: string }
+        engineRevision: { type: [string, 'null'] }
+        device: { type: string, examples: [cpu, cuda:0] }
+        queue: { $ref: '#/components/schemas/QueueDepth' }
+        serverTime: { type: string, format: date-time }
+    QueueDepth:
+      type: object
+      required: [queued, running, concurrencyLimit]
+      properties:
+        queued: { type: integer, minimum: 0 }
+        running: { type: integer, minimum: 0 }
+        concurrencyLimit: { type: integer, minimum: 1 }
+    CapabilitiesResponse:
+      type: object
+      required: [apiVersion, engines]
+      properties:
+        apiVersion: { type: string }
+        engines:
+          type: array
+          items: { $ref: '#/components/schemas/EngineCapabilities' }
+    EngineCapabilities:
+      type: object
+      required: [engineId, displayName, ready, capabilities]
+      properties:
+        engineId: { type: string }
+        displayName: { type: string }
+        revision: { type: [string, 'null'] }
+        ready: { type: boolean }
+        capabilities:
+          type: object
+          required: [cloning, emotion, pace, pitch, energy, stylePrompt, guidePerformance, languages, streaming, diarization]
+          properties:
+            cloning: { $ref: '#/components/schemas/FeatureSupport' }
+            emotion: { $ref: '#/components/schemas/FeatureSupport' }
+            pace: { $ref: '#/components/schemas/FeatureSupport' }
+            pitch: { $ref: '#/components/schemas/FeatureSupport' }
+            energy: { $ref: '#/components/schemas/FeatureSupport' }
+            stylePrompt: { $ref: '#/components/schemas/FeatureSupport' }
+            guidePerformance: { $ref: '#/components/schemas/FeatureSupport' }
+            languages: { type: array, items: { type: string }, description: BCP-47 language tags actually accepted. }
+            streaming: { $ref: '#/components/schemas/FeatureSupport' }
+            diarization: { $ref: '#/components/schemas/FeatureSupport' }
+            extensions: { type: object, additionalProperties: true, description: Engine-specific data; no public behavior may depend on it. }
+    FeatureSupport:
+      type: object
+      required: [status]
+      properties:
+        status: { type: string, enum: [supported, unsupported, planned] }
+        notes: { type: string }
+    ConsentRecord:
+      type: object
+      required: [subject, confirmer, confirmedAt, evidenceReference, allowedUses, expiresAt, revocation, sourceHashes]
+      properties:
+        subject: { type: string, minLength: 1, description: Voice owner or authorized rights holder. }
+        confirmer: { type: string, minLength: 1, description: Person or system that confirmed authority. }
+        confirmedAt: { type: string, format: date-time }
+        evidenceReference: { type: string, minLength: 1, description: Local audit reference or evidence URI; it must not be public by default. }
+        allowedUses: { type: array, minItems: 1, items: { type: string, enum: [local-synthesis, evaluation, performance-transfer, export] } }
+        expiresAt: { type: string, format: date-time }
+        revocation:
+          type: object
+          required: [state]
+          properties:
+            state: { type: string, enum: [active, revoked] }
+            revokedAt: { type: [string, 'null'], format: date-time }
+            reason: { type: [string, 'null'] }
+        sourceHashes:
+          type: array
+          minItems: 1
+          items: { type: string, pattern: '^[a-f0-9]{64}$' }
+    VoiceResource:
+      type: object
+      required: [voiceId, profileName, enrollmentState, engine, sourceHashes, consent, createdAt, updatedAt]
+      properties:
+        voiceId: { type: string }
+        profileName: { type: string }
+        enrollmentState: { type: string, enum: [pending, ready, failed, revoked, deleted] }
+        engine: { $ref: '#/components/schemas/EngineIdentity' }
+        sourceHashes: { type: array, items: { type: string, pattern: '^[a-f0-9]{64}$' } }
+        consent: { $ref: '#/components/schemas/ConsentRecord' }
+        capabilitySnapshot: { $ref: '#/components/schemas/EngineCapabilities' }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+    EngineIdentity:
+      type: object
+      required: [engineId, revision]
+      properties:
+        engineId: { type: string }
+        revision: { type: string }
+    SynthesisRequest:
+      type: object
+      additionalProperties: false
+      required: [requestId, projectId, voiceId, text, language, seed, controls, output]
+      properties:
+        requestId: { type: string, format: uuid }
+        projectId: { type: string, minLength: 1, maxLength: 128 }
+        voiceId: { type: string }
+        text: { type: string, minLength: 1, maxLength: 10000 }
+        language: { type: string, pattern: '^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$' }
+        seed: { type: integer, minimum: 0, maximum: 2147483647 }
+        controls: { $ref: '#/components/schemas/RequestedControls' }
+        output: { $ref: '#/components/schemas/OutputRequirements' }
+        mode: { type: string, enum: [directed-tts, performance-transfer], default: directed-tts }
+        extensions: { type: object, additionalProperties: true, description: Namespaced engine adapter options, e.g. `com.example.engine`. }
+    RequestedControls:
+      type: object
+      additionalProperties: false
+      required: [emotion, pace, pitch, energy]
+      properties:
+        emotion: { type: string }
+        pace: { type: string }
+        pitch: { type: string }
+        energy: { type: string }
+        stylePrompt: { type: string, maxLength: 1000 }
+        pauses: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/PauseControl' } }
+        emphasis: { type: array, maxItems: 100, items: { type: string, minLength: 1, maxLength: 200 } }
+        pronunciation: { type: object, additionalProperties: { type: string } }
+    PauseControl:
+      type: object
+      required: [afterText, durationMs]
+      properties:
+        afterText: { type: string, minLength: 1, maxLength: 200 }
+        durationMs: { type: integer, minimum: 0, maximum: 10000 }
+    OutputRequirements:
+      type: object
+      additionalProperties: false
+      required: [format, sampleRateHz, channels, bitDepth]
+      properties:
+        format: { type: string, enum: [wav] }
+        sampleRateHz: { type: integer, enum: [16000, 22050, 24000, 44100, 48000] }
+        channels: { type: integer, enum: [1, 2] }
+        bitDepth: { type: integer, enum: [16, 24] }
+    JobResource:
+      type: object
+      required: [jobId, requestId, state, progress, createdAt, updatedAt]
+      properties:
+        jobId: { type: string }
+        requestId: { type: string, format: uuid }
+        state: { type: string, enum: [queued, running, succeeded, failed, cancelled] }
+        progress: { $ref: '#/components/schemas/JobProgress' }
+        cancellationRequestedAt: { type: [string, 'null'], format: date-time }
+        error: { anyOf: [{ $ref: '#/components/schemas/GatewayError' }, { type: 'null' }] }
+        manifest: { anyOf: [{ $ref: '#/components/schemas/GenerationManifest' }, { type: 'null' }] }
+        createdAt: { type: string, format: date-time }
+        startedAt: { type: [string, 'null'], format: date-time }
+        completedAt: { type: [string, 'null'], format: date-time }
+        updatedAt: { type: string, format: date-time }
+    JobProgress:
+      type: object
+      required: [phase, percent]
+      properties:
+        phase: { type: string, enum: [queued, validating, loading-engine, synthesizing, encoding, finalizing, complete, failed, cancelled] }
+        percent: { type: integer, minimum: 0, maximum: 100 }
+        message: { type: string }
+    GenerationManifest:
+      type: object
+      required: [engine, sourceHashes, requestedControls, appliedControls, timings, output, createdAt]
+      properties:
+        engine: { $ref: '#/components/schemas/EngineIdentity' }
+        sourceHashes: { type: array, items: { type: string, pattern: '^[a-f0-9]{64}$' } }
+        consentReference: { type: string }
+        seed: { type: integer }
+        requestedControls: { $ref: '#/components/schemas/RequestedControls' }
+        appliedControls: { $ref: '#/components/schemas/AppliedControls' }
+        timings: { $ref: '#/components/schemas/Timings' }
+        output: { $ref: '#/components/schemas/OutputMetadata' }
+        createdAt: { type: string, format: date-time }
+    AppliedControls:
+      type: object
+      required: [accepted, approximated, ignored, rejected]
+      properties:
+        accepted: { type: object, additionalProperties: true }
+        approximated: { type: object, additionalProperties: true }
+        ignored: { type: object, additionalProperties: true }
+        rejected: { type: object, additionalProperties: true }
+    Timings:
+      type: object
+      required: [queuedMs, executionMs, totalMs]
+      properties:
+        queuedMs: { type: integer, minimum: 0 }
+        executionMs: { type: integer, minimum: 0 }
+        totalMs: { type: integer, minimum: 0 }
+    OutputMetadata:
+      type: object
+      required: [format, sampleRateHz, channels, bitDepth, durationMs, sha256, bytes]
+      properties:
+        format: { type: string, const: wav }
+        sampleRateHz: { type: integer }
+        channels: { type: integer }
+        bitDepth: { type: integer }
+        durationMs: { type: integer, minimum: 0 }
+        sha256: { type: string, pattern: '^[a-f0-9]{64}$' }
+        bytes: { type: integer, minimum: 44 }
+    DeletionAudit:
+      type: object
+      required: [voiceId, outcome, revokedAt, affectedJobIds]
+      properties:
+        voiceId: { type: string }
+        outcome: { type: string, enum: [deleted, already-deleted] }
+        revokedAt: { type: string, format: date-time }
+        affectedJobIds: { type: array, items: { type: string } }
+    ErrorResponse:
+      type: object
+      required: [error]
+      properties:
+        error: { $ref: '#/components/schemas/GatewayError' }
+    GatewayError:
+      type: object
+      required: [code, message, retryable]
+      properties:
+        code:
+          type: string
+          enum: [CONSENT_REQUIRED, CONSENT_REVOKED, CAPABILITY_UNSUPPORTED, INVALID_AUDIO, VOICE_NOT_FOUND, JOB_NOT_FOUND, JOB_NOT_READY, JOB_TERMINAL, ENGINE_UNAVAILABLE, REQUEST_ID_CONFLICT, INVALID_REQUEST, PAYLOAD_TOO_LARGE, INTERNAL_ERROR]
+        message: { type: string }
+        retryable: { type: boolean }
+        details: { type: object, additionalProperties: true }
