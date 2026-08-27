@@ -1,0 +1,162 @@
+openapi: 3.1.0
+info:
+  title: ChipVoice Local Voice Gateway
+  version: 1.0.0
+  description: Canonical Sprint-0 local gateway contract. The fake engine produces deterministic, synthetic PCM WAV only; it does not clone or imitate a voice.
+servers:
+  - url: http://127.0.0.1:8090/v1
+security: [{ LocalGatewayToken: [] }]
+paths:
+  /health:
+    get:
+      security: []
+      operationId: getHealth
+      responses: {'200': {description: Process health; reachable but unavailable is represented in the body, content: {application/json: {schema: {$ref: '#/components/schemas/HealthResponse'}}}}}
+  /capabilities:
+    get:
+      operationId: getCapabilities
+      responses: {'200': {description: Active engine capabilities, content: {application/json: {schema: {$ref: '#/components/schemas/CapabilitiesResponse'}}}}}
+  /voices:
+    post:
+      operationId: enrollVoice
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [profileName, consentRecord, samples]
+              properties:
+                profileName: {type: string, minLength: 1, maxLength: 200}
+                consentRecord: {type: string, contentMediaType: application/json}
+                samples: {type: array, minItems: 1, maxItems: 5, items: {type: string, format: binary}}
+      responses:
+        '201': {description: Enrolled voice, content: {application/json: {schema: {$ref: '#/components/schemas/VoiceResponse'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '413': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+  /voices/{voiceId}:
+    parameters: [{$ref: '#/components/parameters/VoiceId'}]
+    get:
+      operationId: getVoice
+      responses: {'200': {description: Voice, content: {application/json: {schema: {$ref: '#/components/schemas/VoiceResponse'}}}}, '404': {$ref: '#/components/responses/Error'}}
+    delete:
+      operationId: deleteVoice
+      responses: {'200': {description: Revocation/deletion result, content: {application/json: {schema: {$ref: '#/components/schemas/VoiceDeleteResponse'}}}}, '404': {$ref: '#/components/responses/Error'}}
+  /synthesis:
+    post:
+      operationId: createSynthesis
+      requestBody: {required: true, content: {application/json: {schema: {$ref: '#/components/schemas/SynthesisRequest'}}}}
+      responses:
+        '202': {description: Newly queued job, content: {application/json: {schema: {$ref: '#/components/schemas/JobResponse'}}}}
+        '200': {description: Idempotent replay of an unchanged requestId, content: {application/json: {schema: {$ref: '#/components/schemas/JobResponse'}}}}
+        '400': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '409': {$ref: '#/components/responses/Error'}
+        '413': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+        '503': {$ref: '#/components/responses/Error'}
+  /jobs/{jobId}:
+    parameters: [{$ref: '#/components/parameters/JobId'}]
+    get:
+      operationId: getJob
+      responses: {'200': {description: Durable job, content: {application/json: {schema: {$ref: '#/components/schemas/JobResponse'}}}}, '404': {$ref: '#/components/responses/Error'}}
+    delete:
+      operationId: cancelJob
+      responses: {'200': {description: Cancelled or idempotently already-cancelled job, content: {application/json: {schema: {$ref: '#/components/schemas/JobResponse'}}}}, '409': {$ref: '#/components/responses/Error'}, '404': {$ref: '#/components/responses/Error'}}
+  /jobs/{jobId}/audio:
+    parameters: [{$ref: '#/components/parameters/JobId'}]
+    get:
+      operationId: getJobAudio
+      responses:
+        '200': {description: Succeeded WAV; ETag is quoted output SHA-256, headers: {ETag: {schema: {type: string}}, Content-Length: {schema: {type: integer, minimum: 44}}}, content: {audio/wav: {schema: {type: string, format: binary}}}}
+        '409': {$ref: '#/components/responses/Error'}
+        '404': {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes: {LocalGatewayToken: {type: apiKey, in: header, name: X-ChipVoice-Token, description: Optional for loopback; required when configured and always required for non-loopback startup.}}
+  parameters:
+    VoiceId: {name: voiceId, in: path, required: true, schema: {$ref: '#/components/schemas/ResourceId'}}
+    JobId: {name: jobId, in: path, required: true, schema: {$ref: '#/components/schemas/ResourceId'}}
+  responses: {Error: {description: Stable error envelope, content: {application/json: {schema: {$ref: '#/components/schemas/ErrorResponse'}}}}}
+  schemas:
+    ResourceId: {type: string, pattern: '^[A-Za-z0-9_-]{8,128}$'}
+    Sha256: {type: string, pattern: '^[a-f0-9]{64}$'}
+    HealthResponse:
+      type: object
+      additionalProperties: false
+      required: [ok, status, version, service, engine, device, queue, bind]
+      properties:
+        ok: {type: boolean}
+        status: {type: string, enum: [ready, degraded, unavailable]}
+        version: {type: string}
+        service: {type: string}
+        device: {type: string}
+        engine: {$ref: '#/components/schemas/EngineHealth'}
+        queue: {$ref: '#/components/schemas/QueueHealth'}
+        bind: {$ref: '#/components/schemas/BindHealth'}
+    EngineHealth: {type: object, additionalProperties: false, required: [id, displayName, kind, ready, device, revision], properties: {id: {type: string}, displayName: {type: string}, kind: {type: string}, ready: {type: boolean}, device: {type: string}, revision: {type: string}}}
+    QueueHealth: {type: object, additionalProperties: false, required: [depth, running, maxConcurrency, maxDepth], properties: {depth: {type: integer, minimum: 0}, running: {type: integer, minimum: 0}, maxConcurrency: {type: integer, minimum: 1}, maxDepth: {type: integer, minimum: 1}}}
+    BindHealth: {type: object, additionalProperties: false, required: [host, loopback], properties: {host: {type: string}, loopback: {type: boolean}}}
+    CapabilitiesResponse:
+      type: object
+      additionalProperties: false
+      required: [engineId, engineKind, engineRevision, displayName, description, supportsCloning, supportsEmotion, supportsPace, supportsPitch, supportsEnergy, supportsStylePrompt, supportsGuidePerformance, supportsStreaming, supportsDiarization, languages, output]
+      properties:
+        engineId: {type: string}
+        engineKind: {type: string}
+        engineRevision: {type: string}
+        displayName: {type: string}
+        description: {type: string}
+        supportsCloning: {type: boolean}
+        supportsEmotion: {type: boolean}
+        supportsPace: {type: boolean}
+        supportsPitch: {type: boolean}
+        supportsEnergy: {type: boolean}
+        supportsStylePrompt: {type: boolean}
+        supportsGuidePerformance: {type: boolean}
+        supportsStreaming: {type: boolean}
+        supportsDiarization: {type: boolean}
+        languages: {type: array, minItems: 1, items: {type: string, pattern: '^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$'}}
+        output: {$ref: '#/components/schemas/OutputCapability'}
+    OutputCapability: {type: object, additionalProperties: false, required: [formats, codec, channels, bitDepth, defaultSampleRateHz, sampleRatesHz], properties: {formats: {type: array, items: {const: wav}}, codec: {const: pcm_s16le}, channels: {const: 1}, bitDepth: {const: 16}, defaultSampleRateHz: {const: 24000}, sampleRatesHz: {type: array, minItems: 1, items: {const: 24000}}}}
+    ConsentRecord:
+      type: object
+      additionalProperties: false
+      required: [subjectName, subjectRole, confirmedBy, confirmedAt, evidenceReference, allowedUses, expiresAt, status, revoked, revokedAt, sourceHashes]
+      properties:
+        subjectName: {type: string, minLength: 1, maxLength: 200}
+        subjectRole: {type: string, enum: [voice-owner, performer]}
+        confirmedBy: {type: string, minLength: 1, maxLength: 200}
+        confirmedAt: {type: string, format: date-time}
+        evidenceReference: {type: string, minLength: 1, maxLength: 500}
+        allowedUses: {type: array, minItems: 1, uniqueItems: true, items: {type: string, enum: [enrollment, synthesis, evaluation, export]}}
+        expiresAt: {type: [string, 'null'], format: date-time}
+        status: {type: string, enum: [confirmed, denied, revoked, reference-only, unknown]}
+        revoked: {type: boolean}
+        revokedAt: {type: [string, 'null'], format: date-time}
+        sourceHashes: {type: array, minItems: 1, items: {$ref: '#/components/schemas/Sha256'}}
+        notes: {type: string, maxLength: 1000}
+    SynthesisRequest:
+      type: object
+      additionalProperties: false
+      required: [requestId, projectId, voiceId, text, language, seed, controls, output]
+      properties:
+        requestId: {type: string, format: uuid}
+        projectId: {type: string, pattern: '^[A-Za-z0-9._-]{1,128}$'}
+        voiceId: {$ref: '#/components/schemas/ResourceId'}
+        text: {type: string, minLength: 1, maxLength: 4000}
+        language: {type: string, pattern: '^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$'}
+        seed: {type: integer, minimum: 0, maximum: 2147483647}
+        controls: {$ref: '#/components/schemas/SynthesisControls'}
+        output: {$ref: '#/components/schemas/OutputRequirements'}
+    SynthesisControls: {type: object, additionalProperties: false, properties: {emotion: {type: [string, 'null']}, pace: {type: [string, 'null']}, pitch: {type: [string, 'null']}, energy: {type: [string, 'null']}, stylePrompt: {type: [string, 'null'], maxLength: 1000}, guidePerformance: {type: [boolean, 'null']}}}
+    OutputRequirements: {type: object, additionalProperties: false, required: [format, sampleRateHz, channels, bitDepth], properties: {format: {const: wav}, sampleRateHz: {const: 24000}, channels: {const: 1}, bitDepth: {const: 16}}}
+    VoiceResponse: {type: object, additionalProperties: false, required: [voiceId, profileName, status, createdAt, updatedAt, engineId, engineKind, sampleCount, sourceHashes, samples, consent, capabilities], properties: {voiceId: {$ref: '#/components/schemas/ResourceId'}, profileName: {type: string}, status: {enum: [ready, deleted]}, createdAt: {type: string, format: date-time}, updatedAt: {type: string, format: date-time}, engineId: {type: string}, engineKind: {type: string}, sampleCount: {type: integer, minimum: 1}, sourceHashes: {type: array, items: {$ref: '#/components/schemas/Sha256'}}, samples: {type: array, items: {$ref: '#/components/schemas/SampleReceipt'}}, consent: {$ref: '#/components/schemas/ConsentRecord'}, capabilities: {$ref: '#/components/schemas/CapabilitiesResponse'}}}
+    SampleReceipt: {type: object, additionalProperties: false, required: [sampleId, sha256, durationMs, sampleRateHz, channels, byteLength], properties: {sampleId: {$ref: '#/components/schemas/ResourceId'}, sha256: {$ref: '#/components/schemas/Sha256'}, durationMs: {type: integer, minimum: 0}, sampleRateHz: {type: integer}, channels: {type: integer}, byteLength: {type: integer, minimum: 44}}}
+    JobResponse: {type: object, additionalProperties: false, required: [jobId, requestId, projectId, voiceId, status, progress, createdAt, updatedAt, startedAt, completedAt, error, manifest], properties: {jobId: {$ref: '#/components/schemas/ResourceId'}, requestId: {type: string, format: uuid}, projectId: {type: string}, voiceId: {$ref: '#/components/schemas/ResourceId'}, status: {type: string, enum: [queued, running, succeeded, failed, cancelled]}, progress: {$ref: '#/components/schemas/JobProgress'}, createdAt: {type: string, format: date-time}, updatedAt: {type: string, format: date-time}, startedAt: {type: [string, 'null'], format: date-time}, completedAt: {type: [string, 'null'], format: date-time}, error: {type: [object, 'null']}, manifest: {type: [object, 'null']}}}
+    JobProgress: {type: object, additionalProperties: false, required: [percent, stage, message], properties: {percent: {type: integer, minimum: 0, maximum: 100}, stage: {type: string, enum: [queued, running, complete, failed, cancelled]}, message: {type: string}}}
+    VoiceDeleteResponse: {type: object, additionalProperties: false, required: [voiceId, deleted, status, deletedAt, sourceHashes], properties: {voiceId: {$ref: '#/components/schemas/ResourceId'}, deleted: {const: true}, status: {const: deleted}, deletedAt: {type: string, format: date-time}, sourceHashes: {type: array, items: {$ref: '#/components/schemas/Sha256'}}}}
+    ErrorResponse: {type: object, additionalProperties: false, required: [error], properties: {error: {$ref: '#/components/schemas/GatewayError'}}}
+    GatewayError: {type: object, additionalProperties: false, required: [code, message, retryable], properties: {code: {type: string, enum: [CONSENT_REQUIRED, CONSENT_DENIED, CONSENT_REVOKED, CONSENT_EXPIRED, CAPABILITY_UNSUPPORTED, INVALID_AUDIO, VOICE_NOT_FOUND, JOB_NOT_FOUND, JOB_NOT_READY, JOB_NOT_CANCELLABLE, ENGINE_UNAVAILABLE, UNAUTHORIZED, VALIDATION_ERROR, LIMIT_EXCEEDED, IDEMPOTENCY_CONFLICT, INTERNAL_ERROR]}, message: {type: string}, retryable: {type: boolean}}}
