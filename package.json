@@ -10,10 +10,11 @@
     "typecheck": "tsc --noEmit",
     "doctor": "node scripts/doctor.mjs",
     "verify:audio-play": "node scripts/verify-audio-play.mjs",
-    "test:contract": "node --test tests/contract/*.test.mjs",
+    "test:contract": "node --test tests/contract/*.test.mjs && tsx --test tests/contract/*.test.ts",
     "test:gateway": "node --test tests/contract/gateway.blackbox.test.mjs",
+    "test:python-contract": "services/voice_server/.venv/bin/python -m pytest tests/contract/python services/voice_server/tests -q",
     "verify:voice-gateway": "tsx --test lib/server/voice-gateway/*.test.ts lib/server/consent-policy.test.ts lib/server/voice-engines/capabilities.test.ts",
-    "test:voice-gateway": "npm run test:contract && npm run verify:voice-gateway",
+    "test:voice-gateway": "npm run test:contract && npm run verify:voice-gateway && npm run test:python-contract",
     "check": "npm run doctor && npm run verify:audio-play && npm run test:voice-gateway && npm run typecheck && npm run lint && npm run build"
   },
   "dependencies": {

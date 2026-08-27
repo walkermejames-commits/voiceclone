@@ -205,16 +205,17 @@ export function createVoiceGatewayClient(options: GatewayClientOptions) {
       let delay = 100;
       while (Date.now() - started < pollTimeoutMs) {
         const job = await this.getJob(jobId);
-        if (job.status === "succeeded") {
+        const lifecycle = job.state ?? job.status;
+        if (lifecycle === "succeeded") {
           return job;
         }
-        if (job.status === "failed") {
+        if (lifecycle === "failed") {
           throw new GatewayError(
             job.error?.code ?? "JOB_FAILED",
             job.error?.message ?? "The local voice gateway job failed.",
           );
         }
-        if (job.status === "cancelled") {
+        if (lifecycle === "cancelled") {
           throw new GatewayError("JOB_FAILED", "The local voice gateway job was cancelled.");
         }
         await wait(delay);
@@ -224,7 +225,8 @@ export function createVoiceGatewayClient(options: GatewayClientOptions) {
     },
     async synthesizeToWav(body: SynthesisRequestBody): Promise<{ job: GatewayJob; audio: Buffer }> {
       const submitted = await this.submitSynthesis(body);
-      const job = submitted.status === "succeeded" ? submitted : await this.waitForJob(submitted.jobId);
+      const lifecycle = submitted.state ?? submitted.status;
+      const job = lifecycle === "succeeded" ? submitted : await this.waitForJob(submitted.jobId);
       const audio = await this.getJobAudio(job.jobId);
       return { job, audio };
     },

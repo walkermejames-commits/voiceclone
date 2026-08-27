@@ -15,20 +15,46 @@ const STATIC_CLONE_CAPABILITIES: VoiceEngineCapabilities = {
   referenceVoice: "supported",
 };
 
+function featureStatus(value: unknown): "supported" | "unsupported" {
+  if (value === true) return "supported";
+  if (value && typeof value === "object" && "status" in value && (value as { status: string }).status === "supported") {
+    return "supported";
+  }
+  return "unsupported";
+}
+
+function nestedCapabilities(live: GatewayCapabilities) {
+  if (!("engines" in live) || !Array.isArray(live.engines) || live.engines.length === 0) {
+    return undefined;
+  }
+  return live.engines[0]?.capabilities;
+}
+
 function capabilitiesFromGateway(live: GatewayCapabilities | null): VoiceEngineCapabilities {
   if (!live) {
     return STATIC_CLONE_CAPABILITIES;
   }
+  const nested = nestedCapabilities(live);
+  const cloning = nested ? featureStatus(nested.cloning) : featureStatus("supportsCloning" in live ? live.supportsCloning : false);
+  const emotion = nested ? featureStatus(nested.emotion) : featureStatus("supportsEmotion" in live ? live.supportsEmotion : false);
+  const pitch = nested ? featureStatus(nested.pitch) : featureStatus("supportsPitch" in live ? live.supportsPitch : false);
+  const pace = nested ? featureStatus(nested.pace) : featureStatus("supportsPace" in live ? live.supportsPace : false);
+  const energy = nested ? featureStatus(nested.energy) : featureStatus("supportsEnergy" in live ? live.supportsEnergy : false);
+  const streaming = nested ? featureStatus(nested.streaming) : featureStatus("supportsStreaming" in live ? live.supportsStreaming : false);
+  const diarization = nested ? featureStatus(nested.diarization) : featureStatus("supportsDiarization" in live ? live.supportsDiarization : false);
+  const guidePerformance = nested
+    ? featureStatus(nested.guidePerformance)
+    : featureStatus("supportsGuidePerformance" in live ? live.supportsGuidePerformance : false);
   return {
-    cloning: live.supportsCloning ? "supported" : "unsupported",
-    emotion: live.supportsEmotion ? "supported" : "unsupported",
-    pitch: live.supportsPitch ? "supported" : "unsupported",
-    pace: live.supportsPace ? "supported" : "unsupported",
-    energy: live.supportsEnergy ? "supported" : "unsupported",
+    cloning,
+    emotion,
+    pitch,
+    pace,
+    energy,
     stageDirection: "unsupported",
-    streaming: live.supportsStreaming ? "supported" : "unsupported",
-    diarization: live.supportsDiarization ? "supported" : "unsupported",
-    guidePerformance: live.supportsGuidePerformance ? "supported" : "unsupported",
+    streaming,
+    diarization,
+    guidePerformance,
     referenceVoice: "supported",
   };
 }
@@ -77,11 +103,14 @@ async function probe(context?: VoiceEngineContext) {
     const health = await client.getHealth();
     const live = await client.getCapabilities().catch(() => null);
     const capabilities = capabilitiesFromGateway(live);
+    const ready = health.ready ?? health.ok ?? false;
+    const liveRecord = live as { engines?: Array<{ engineId?: string }>; engineKind?: string } | null;
+    const engineKind = liveRecord?.engines?.[0]?.engineId ?? liveRecord?.engineKind;
     return {
-      ok: health.ok,
-      state: health.ok ? ("available" as const) : ("configured-offline" as const),
-      message: health.ok
-        ? `Local voice gateway ready${live?.engineKind ? ` (${live.engineKind})` : ""}.`
+      ok: ready,
+      state: ready ? ("available" as const) : ("configured-offline" as const),
+      message: ready
+        ? `Local voice gateway ready${engineKind ? ` (${engineKind})` : ""}.`
         : "Local voice gateway responded but is not ready.",
       resolvedUrl: context.settings.gatewayUrl,
       lastCheckedAt: checkedAt,

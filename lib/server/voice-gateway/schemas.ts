@@ -5,17 +5,32 @@ export const gatewayErrorSchema = z
     error: z.object({
       code: z.string().min(1),
       message: z.string().min(1),
+      retryable: z.boolean().optional(),
     }),
+  })
+  .passthrough();
+
+const featureSupportSchema = z
+  .object({
+    status: z.enum(["supported", "unsupported", "planned"]),
+    notes: z.string().optional(),
   })
   .passthrough();
 
 export const healthSchema = z
   .object({
-    ok: z.boolean(),
+    apiVersion: z.string().optional(),
+    serviceVersion: z.string().optional(),
+    ready: z.boolean().optional(),
+    engineReady: z.boolean().optional(),
+    engineId: z.string().optional(),
+    engineRevision: z.string().nullable().optional(),
+    ok: z.boolean().optional(),
     status: z.string().optional(),
     version: z.string().optional(),
     service: z.string().optional(),
     device: z.string().optional(),
+    serverTime: z.string().optional(),
     engine: z
       .object({
         id: z.string(),
@@ -29,8 +44,10 @@ export const healthSchema = z
       .optional(),
     queue: z
       .object({
+        queued: z.number().optional(),
         depth: z.number().optional(),
         running: z.number().optional(),
+        concurrencyLimit: z.number().optional(),
         maxConcurrency: z.number().optional(),
         maxDepth: z.number().optional(),
       })
@@ -46,7 +63,7 @@ export const healthSchema = z
   })
   .passthrough();
 
-export const capabilitiesSchema = z
+const flatCapabilitiesSchema = z
   .object({
     engineId: z.string(),
     engineKind: z.string().optional(),
@@ -76,6 +93,39 @@ export const capabilitiesSchema = z
   })
   .passthrough();
 
+const engineCapabilitiesSchema = z
+  .object({
+    engineId: z.string(),
+    displayName: z.string().optional(),
+    revision: z.string().nullable().optional(),
+    ready: z.boolean().optional(),
+    capabilities: z
+      .object({
+        cloning: featureSupportSchema,
+        emotion: featureSupportSchema,
+        pace: featureSupportSchema,
+        pitch: featureSupportSchema,
+        energy: featureSupportSchema,
+        stylePrompt: featureSupportSchema,
+        guidePerformance: featureSupportSchema,
+        languages: z.array(z.string()),
+        streaming: featureSupportSchema,
+        diarization: featureSupportSchema,
+      })
+      .passthrough(),
+  })
+  .passthrough();
+
+export const capabilitiesSchema = z.union([
+  z
+    .object({
+      apiVersion: z.string(),
+      engines: z.array(engineCapabilitiesSchema).min(1),
+    })
+    .passthrough(),
+  flatCapabilitiesSchema,
+]);
+
 export const sampleReceiptSchema = z
   .object({
     sampleId: z.string(),
@@ -92,11 +142,20 @@ export const voiceSchema = z
     voiceId: z.string().min(1),
     profileName: z.string().optional(),
     status: z.string().optional(),
+    enrollmentState: z.string().optional(),
     engineId: z.string().optional(),
     engineKind: z.string().optional(),
+    engine: z
+      .object({
+        engineId: z.string(),
+        revision: z.string(),
+      })
+      .passthrough()
+      .optional(),
     sampleCount: z.number().optional(),
     sourceHashes: z.array(z.string()).optional(),
     samples: z.array(sampleReceiptSchema).optional(),
+    consent: z.unknown().optional(),
   })
   .passthrough();
 
@@ -104,9 +163,12 @@ export const jobProgressSchema = z
   .object({
     percent: z.number().optional(),
     stage: z.string().optional(),
+    phase: z.string().optional(),
     message: z.string().optional(),
   })
   .passthrough();
+
+const jobStateSchema = z.enum(["queued", "running", "succeeded", "failed", "cancelled"]);
 
 export const jobSchema = z
   .object({
@@ -114,23 +176,31 @@ export const jobSchema = z
     requestId: z.string().optional(),
     projectId: z.string().optional(),
     voiceId: z.string().optional(),
-    status: z.enum(["queued", "running", "succeeded", "failed", "cancelled"]),
+    status: jobStateSchema.optional(),
+    state: jobStateSchema.optional(),
     progress: jobProgressSchema.optional(),
     createdAt: z.string().optional(),
     updatedAt: z.string().optional(),
     startedAt: z.string().nullable().optional(),
     finishedAt: z.string().nullable().optional(),
+    completedAt: z.string().nullable().optional(),
+    cancellationRequestedAt: z.string().nullable().optional(),
     error: z
       .object({
         code: z.string(),
         message: z.string(),
+        retryable: z.boolean().optional(),
       })
       .passthrough()
       .nullable()
       .optional(),
     result: z.unknown().nullable().optional(),
+    manifest: z.unknown().nullable().optional(),
   })
-  .passthrough();
+  .passthrough()
+  .refine((value) => Boolean(value.state || value.status), {
+    message: "Job responses must include state or status.",
+  });
 
 export type GatewayHealth = z.infer<typeof healthSchema>;
 export type GatewayCapabilities = z.infer<typeof capabilitiesSchema>;
