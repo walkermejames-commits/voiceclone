@@ -13,7 +13,17 @@ import {
   generateAnnotatedScript,
 } from "@/lib/server/performance-script";
 import { dictionaryToLines, parseDictionaryInput, parseManuscriptToChapters } from "@/lib/server/parser";
+import { cloningConsentRequired, evaluateConsentPolicy } from "@/lib/server/consent-policy";
 import { NarratorError, getNarratorStatus, listInstalledVoices } from "@/lib/server/narrator";
+import {
+  createVoiceGatewayClient,
+  environmentVoiceEngineSettings,
+  getGatewayToken,
+  resolveEnvironmentGatewaySettings,
+  resolveGatewaySettings,
+  sha256Hex,
+} from "@/lib/server/voice-gateway";
+import { GatewayError } from "@/lib/server/voice-gateway/errors";
 import { getVoiceEngine, getVoiceEngineSummaries } from "@/lib/server/voice-engines/registry";
 import {
   annotatedScriptFile,
@@ -94,6 +104,7 @@ function normaliseSentence(sentence: Partial<SentenceItem>, index: number): Sent
     voiceEngineUsed: sentence.voiceEngineUsed ?? (sentence.audioPath ? "windows-system-speech" : null),
     generatedAt: sentence.generatedAt ?? null,
     audioPath: sentence.audioPath ?? null,
+    generationConsentSnapshot: sentence.generationConsentSnapshot ?? null,
   };
 }
 
@@ -151,19 +162,18 @@ function createWindowsVoiceProfile(project: ProjectRecord, createdAt = nowIso())
     accentNotes: "",
     pronunciationDictionary: project.narrator.pronunciationDictionary,
     consentStatus: "reference-only",
+    consentConfirmedBy: null,
+    consentConfirmedAt: null,
+    consentExpiresAt: null,
+    consentRevokedAt: null,
+    consentEvidenceReference: null,
     createdAt,
     updatedAt: createdAt,
   };
 }
 
 function defaultVoiceEngineSettings() {
-  return {
-    defaultEngineId: process.env.VOICE_ENGINE_DEFAULT || "windows-system-speech",
-    localVoiceServerUrl: process.env.LOCAL_VOICE_SERVER_URL || "http://localhost:7860",
-    enableLocalCloning: process.env.ENABLE_LOCAL_CLONING === "true",
-    enableExperimentalVoiceConversion: process.env.ENABLE_EXPERIMENTAL_VOICE_CONVERSION === "true",
-    outputFormat: "wav" as const,
-  };
+  return environmentVoiceEngineSettings();
 }
 
 function defaultSfxLibrary(): SfxAsset[] {
@@ -229,6 +239,11 @@ function normaliseVoiceProfiles(project: ProjectRecord, characters: CharacterPro
     defaultEnergy: profile.defaultEnergy ?? "normal",
     pronunciationDictionary: profile.pronunciationDictionary ?? {},
     consentStatus: profile.consentStatus ?? "unknown",
+    consentConfirmedBy: profile.consentConfirmedBy ?? null,
+    consentConfirmedAt: profile.consentConfirmedAt ?? null,
+    consentExpiresAt: profile.consentExpiresAt ?? null,
+    consentRevokedAt: profile.consentRevokedAt ?? null,
+    consentEvidenceReference: profile.consentEvidenceReference ?? null,
     createdAt: profile.createdAt ?? project.createdAt,
     updatedAt: profile.updatedAt ?? project.updatedAt,
   }));
@@ -512,8 +527,21 @@ export async function getVoices() {
 
 export { getNarratorStatus };
 
-export async function getVoiceEngines() {
-  return getVoiceEngineSummaries();
+export async function getVoiceEngines(project?: ProjectRecord) {
+  try {
+    if (!project) {
+      return getVoiceEngineSummaries({
+        projectId: "environment",
+        settings: resolveEnvironmentGatewaySettings(),
+      });
+    }
+    return getVoiceEngineSummaries({
+      projectId: project.id,
+      settings: resolveGatewaySettings(project.voiceEngineSettings),
+    });
+  } catch {
+    return getVoiceEngineSummaries();
+  }
 }
 
 export async function listProjects() {
@@ -597,6 +625,7 @@ export async function createProject(input: {
             voiceEngineUsed: null,
             generatedAt: null,
             audioPath: null,
+            generationConsentSnapshot: null,
           },
         ],
       },
@@ -776,9 +805,17 @@ export async function saveVoiceProfile(projectId: string, payload: Partial<Voice
     accentNotes: payload.accentNotes ?? existing?.accentNotes ?? "",
     pronunciationDictionary: payload.pronunciationDictionary ?? existing?.pronunciationDictionary ?? {},
     consentStatus: payload.consentStatus ?? existing?.consentStatus ?? "unknown",
+    consentConfirmedBy: payload.consentConfirmedBy ?? existing?.consentConfirmedBy ?? null,
+    consentConfirmedAt: payload.consentConfirmedAt ?? existing?.consentConfirmedAt ?? null,
+    consentExpiresAt: payload.consentExpiresAt ?? existing?.consentExpiresAt ?? null,
+    consentRevokedAt: payload.consentRevokedAt ?? existing?.consentRevokedAt ?? null,
+    consentEvidenceReference: payload.consentEvidenceReference ?? existing?.consentEvidenceReference ?? null,
     createdAt: existing?.createdAt ?? timestamp,
     updatedAt: timestamp,
   };
+  if (profile.consentStatus === "confirmed" && !profile.consentConfirmedAt) {
+    profile.consentConfirmedAt = timestamp;
+  }
   project.voiceProfiles = existing
     ? project.voiceProfiles.map((item) => (item.id === profile.id ? profile : item))
     : [...project.voiceProfiles, profile];
@@ -788,11 +825,83 @@ export async function saveVoiceProfile(projectId: string, payload: Partial<Voice
 
 export async function updateVoiceEngineSettings(projectId: string, payload: Partial<ProjectRecord["voiceEngineSettings"]>) {
   const project = await getProject(projectId);
-  project.voiceEngineSettings = {
+  const next = {
     ...project.voiceEngineSettings,
     ...payload,
-    outputFormat: "wav",
+    outputFormat: "wav" as const,
   };
+  resolveGatewaySettings(next);
+  project.voiceEngineSettings = next;
+  await saveProject(project);
+  return project;
+}
+
+export async function enrollVoiceProfile(projectId: string, voiceProfileId: string) {
+  const project = await getProject(projectId);
+  const voiceProfile = project.voiceProfiles.find((item) => item.id === voiceProfileId);
+  if (!voiceProfile) {
+    throw new Error("Voice profile not found.");
+  }
+
+  const settings = resolveGatewaySettings(project.voiceEngineSettings);
+  if (!settings.enableLocalCloning) {
+    throw new GatewayError("ENGINE_DISABLED", "Local cloning is disabled in project settings.", 400);
+  }
+
+  const sourceHashes: Record<string, string> = {};
+  const samples: { filename: string; bytes: Buffer }[] = [];
+  for (const assetId of voiceProfile.referenceAssetIds) {
+    const asset = project.referenceNarrationAssets.find((item) => item.id === assetId);
+    if (!asset?.filePath) {
+      continue;
+    }
+    const buffer = await readFile(safeProjectPath(project.id, asset.filePath));
+    sourceHashes[asset.id] = sha256Hex(buffer);
+    const extension = path.extname(asset.filePath || asset.originalFilename).toLowerCase();
+    if (extension !== ".wav") {
+      throw new GatewayError(
+        "INVALID_AUDIO",
+        "The local gateway currently accepts WAV cloning samples only.",
+        400,
+      );
+    }
+    samples.push({ filename: `${asset.id}.wav`, bytes: buffer });
+  }
+
+  const decision = evaluateConsentPolicy({
+    project,
+    voiceProfile,
+    intendedUse: "enrollment",
+    sourceHashes,
+  });
+  if (samples.length === 0) {
+    throw new GatewayError("INVALID_AUDIO", "Link at least one WAV cloning-source recording before enrollment.", 400);
+  }
+
+  const client = createVoiceGatewayClient({
+    baseUrl: settings.gatewayUrl,
+    token: getGatewayToken(),
+  });
+  const enrolled = await client.enrollVoice({
+    profileName: voiceProfile.displayName,
+    consentRecord: {
+      subjectName: project.referenceNarrationAssets.find((asset) => decision.snapshot.assetIds.includes(asset.id))?.voiceSource
+        || voiceProfile.displayName,
+      subjectRole: "voice-owner",
+      confirmedBy: voiceProfile.consentConfirmedBy || "studio-operator",
+      confirmedAt: voiceProfile.consentConfirmedAt || nowIso(),
+      evidenceReference:
+        voiceProfile.consentEvidenceReference || decision.snapshot.evidenceReferences[0] || `studio://projects/${project.id}`,
+      allowedUses: ["enrollment", "synthesis"],
+      expiresAt: voiceProfile.consentExpiresAt,
+      status: "confirmed",
+      revoked: false,
+      notes: `ChipVoice enrollment for profile ${voiceProfile.id}`,
+    },
+    samples,
+  });
+  voiceProfile.cloneVoiceId = enrolled.voiceId;
+  voiceProfile.updatedAt = nowIso();
   await saveProject(project);
   return project;
 }
@@ -1237,35 +1346,79 @@ async function ensureSentenceAudio(project: ProjectRecord, chapter: ChapterItem,
   const voiceProfile = character?.assignedVoiceId
     ? project.voiceProfiles.find((profile) => profile.id === character.assignedVoiceId)
     : null;
-  const engine = getVoiceEngine(voiceProfile?.engineId ?? project.voiceEngineSettings.defaultEngineId);
-  const voiceId = voiceProfile?.systemVoiceName || voiceProfile?.cloneVoiceId || project.narrator.voice;
-  const referenceAudioPath =
-    voiceProfile?.referenceAssetIds
-      .map((assetId) => project.referenceNarrationAssets.find((asset) => asset.id === assetId)?.filePath)
-      .find(Boolean) ?? null;
+  const settings = resolveGatewaySettings(project.voiceEngineSettings);
+  const engine = getVoiceEngine(voiceProfile?.engineId ?? settings.defaultEngineId);
+  const context = { projectId: project.id, settings };
+  const cloning = cloningConsentRequired(
+    engine.id,
+    engine.mode,
+    engine.supportsVoiceCloning || engine.capabilities.cloning === "supported",
+  );
 
-  if (engine.supportsVoiceCloning && !project.consentConfirmedForVoiceReferences) {
-    throw new Error("Confirm rights/consent for reference voices before using a cloning-capable engine.");
+  if (cloning) {
+    if (!voiceProfile) {
+      throw new GatewayError(
+        "CONSENT_REQUIRED",
+        "Assign a consented voice profile before using the local clone engine.",
+        403,
+      );
+    }
+    const sourceHashes: Record<string, string> = {};
+    for (const assetId of voiceProfile.referenceAssetIds) {
+      const asset = project.referenceNarrationAssets.find((item) => item.id === assetId);
+      if (!asset?.filePath) {
+        continue;
+      }
+      const buffer = await readFile(safeProjectPath(project.id, asset.filePath));
+      sourceHashes[asset.id] = sha256Hex(buffer);
+    }
+    const decision = evaluateConsentPolicy({
+      project,
+      voiceProfile,
+      intendedUse: "synthesis",
+      sourceHashes,
+    });
+    sentence.generationConsentSnapshot = decision.snapshot;
+  } else {
+    sentence.generationConsentSnapshot = null;
   }
 
-  await engine.synthesizeLine({
-    text: sentence.text,
-    voiceId,
-    referenceAudioPath,
-    emotion: sentence.emotion,
-    pace: sentence.performancePace,
-    pitch: sentence.pitch,
-    energy: sentence.energy,
-    pauseBeforeMs: sentence.pauseBeforeMs,
-    pauseAfterMs: sentence.pauseAfterMs,
-    emphasisWords: sentence.emphasisWords,
-    pronunciationDictionary: {
-      ...project.narrator.pronunciationDictionary,
-      ...voiceProfile?.pronunciationDictionary,
-      ...sentence.pronunciationOverrides,
+  const voiceId =
+    engine.mode === "cloned-local"
+      ? voiceProfile?.cloneVoiceId
+      : voiceProfile?.systemVoiceName || project.narrator.voice;
+  if (engine.mode === "cloned-local" && !voiceId) {
+    throw new GatewayError(
+      "VALIDATION_ERROR",
+      "Enroll this voice profile with the local gateway before generating cloned audio.",
+      400,
+    );
+  }
+
+  await engine.synthesizeLine(
+    {
+      text: sentence.text,
+      voiceId: voiceId || project.narrator.voice,
+      projectId: project.id,
+      sentenceId: sentence.id,
+      voiceProfileId: voiceProfile?.id ?? null,
+      referenceAudioPath: null,
+      emotion: sentence.emotion,
+      pace: sentence.performancePace,
+      pitch: sentence.pitch,
+      energy: sentence.energy,
+      pauseBeforeMs: sentence.pauseBeforeMs,
+      pauseAfterMs: sentence.pauseAfterMs,
+      emphasisWords: sentence.emphasisWords,
+      pronunciationDictionary: {
+        ...project.narrator.pronunciationDictionary,
+        ...voiceProfile?.pronunciationDictionary,
+        ...sentence.pronunciationOverrides,
+      },
+      outputPath,
     },
-    outputPath,
-  });
+    context,
+  );
 
   sentence.audioPath = relativePath;
   sentence.generationStatus = "generated";
@@ -1420,6 +1573,7 @@ export async function buildExport(projectId: string, chapterId?: string) {
           speaker: sentence.speakerName,
           characterId: sentence.speakerCharacterId,
           voiceEngineUsed: sentence.voiceEngineUsed,
+          consentSnapshot: sentence.generationConsentSnapshot,
           voiceMode:
             finalProject.voiceProfiles.find(
               (profile) =>
@@ -1442,6 +1596,13 @@ export async function buildExport(projectId: string, chapterId?: string) {
     JSON.stringify(
       {
         projectConsentConfirmed: finalProject.consentConfirmedForVoiceReferences,
+        voiceProfiles: finalProject.voiceProfiles.map((profile) => ({
+          id: profile.id,
+          consentStatus: profile.consentStatus,
+          consentExpiresAt: profile.consentExpiresAt,
+          consentRevokedAt: profile.consentRevokedAt,
+          referenceAssetIds: profile.referenceAssetIds,
+        })),
         referenceAssets: finalProject.referenceNarrationAssets.map((asset) => ({
           id: asset.id,
           title: asset.title,

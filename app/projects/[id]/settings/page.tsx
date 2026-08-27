@@ -6,8 +6,9 @@ import { getProject, getVoiceEngines } from "@/lib/server/projects";
 
 export default async function SettingsPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const [project, engines] = await Promise.all([getProject(id).catch(() => null), getVoiceEngines()]);
+  const project = await getProject(id).catch(() => null);
   if (!project) notFound();
+  const engines = await getVoiceEngines(project);
 
   return (
     <main className="mx-auto max-w-[1300px] px-6 py-8 md:px-8">
@@ -26,7 +27,7 @@ export default async function SettingsPage({ params }: { params: Promise<{ id: s
                 {engines.map((engine) => <option key={engine.id} value={engine.id}>{engine.displayName}</option>)}
               </Select>
             </Field>
-            <Field label="Local voice server URL">
+            <Field label="Local voice gateway URL" hint="Loopback http(s) origin only. Saved project settings override environment defaults.">
               <Input name="localVoiceServerUrl" defaultValue={project.voiceEngineSettings.localVoiceServerUrl} />
             </Field>
             <label className="flex items-center gap-3 text-sm text-[var(--text-soft)]">
@@ -54,12 +55,18 @@ export default async function SettingsPage({ params }: { params: Promise<{ id: s
                 <div className="flex flex-wrap gap-2">
                   <Badge>{engine.mode}</Badge>
                   <Badge className={engine.availability.ok ? "text-green-200" : "text-yellow-200"}>
-                    {engine.availability.ok ? "available" : "unavailable"}
+                    {engine.availability.state}
                   </Badge>
-                  {engine.supportsVoiceCloning ? <Badge>cloning-capable</Badge> : null}
+                  {engine.capabilities.cloning === "supported" ? <Badge>cloning-capable</Badge> : <Badge>no cloning claim</Badge>}
                 </div>
                 <h3 className="mt-3 text-lg text-[var(--text-main)]">{engine.displayName}</h3>
                 <p className="mt-2 text-sm leading-7 text-[var(--text-soft)]">{engine.availability.message}</p>
+                {engine.availability.resolvedUrl ? (
+                  <p className="mt-2 text-xs leading-6 text-[var(--text-dim)]">Resolved URL: {engine.availability.resolvedUrl}</p>
+                ) : null}
+                <p className="mt-2 text-xs leading-6 text-[var(--text-dim)]">
+                  Pace {engine.capabilities.pace} · Emotion {engine.capabilities.emotion} · Pitch {engine.capabilities.pitch} · Energy {engine.capabilities.energy} · Streaming {engine.capabilities.streaming} · Diarization {engine.capabilities.diarization} · Guide {engine.capabilities.guidePerformance}
+                </p>
                 <p className="mt-2 text-xs leading-6 text-[var(--text-dim)]">{engine.notes}</p>
               </div>
             ))}

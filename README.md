@@ -170,38 +170,34 @@ Use Cast to create characters such as Duck, Overduck, Winston, Rook, Villain, Ch
 
 Windows System.Speech supports pace and pauses through SSML. Emotion, pitch, energy, emphasis, ambience, and stage directions are stored now for future expressive engines; the UI does not claim Windows can perform every stored control.
 
-## Optional Local Clone Server
+## Optional Local Voice Gateway
 
-Local cloning is disabled by default. To test an external local voice server, set:
+Local cloning is disabled by default. Environment variables initialize new projects only. After a project exists, its Settings page is the runtime source of truth for engine, URL, and enablement flags.
+
+Server-only token (never stored in project JSON or sent to the browser):
 
 ```env
 VOICE_ENGINE_DEFAULT=windows-system-speech
-LOCAL_VOICE_SERVER_URL=http://localhost:7860
+LOCAL_VOICE_SERVER_URL=http://127.0.0.1:8090
 ENABLE_LOCAL_CLONING=true
 ENABLE_EXPERIMENTAL_VOICE_CONVERSION=false
 VOICE_OUTPUT_FORMAT=wav
+VOICE_GATEWAY_TOKEN=local-dev-token
 ```
 
-Expected local server contract:
+Expected local server contract is versioned `/v1`:
 
-```http
-POST /api/tts
-```
+- `GET /v1/health`
+- `GET /v1/capabilities`
+- `POST /v1/voices`
+- `GET /v1/voices/{voiceId}`
+- `DELETE /v1/voices/{voiceId}`
+- `POST /v1/synthesis` (HTTP 202 job)
+- `GET /v1/jobs/{jobId}`
+- `DELETE /v1/jobs/{jobId}`
+- `GET /v1/jobs/{jobId}/audio` (`audio/wav`)
 
-```json
-{
-  "text": "Line to speak",
-  "voiceId": "local-voice-id",
-  "referenceAudioPath": "data/projects/.../reference.wav",
-  "emotion": "warm",
-  "pace": "normal",
-  "pitch": "normal",
-  "energy": "normal",
-  "outputFormat": "wav"
-}
-```
-
-The response should be WAV bytes or JSON with an `outputPath`. If the server is disabled or unreachable, the app reports that plainly.
+The Next.js server polls jobs, validates WAV bytes, and does not send filesystem paths or unsupported performance controls. If the gateway is disabled or unreachable, health and generation report `disabled` vs `configured-offline` vs `available`.
 
 ## Local Storage Layout
 

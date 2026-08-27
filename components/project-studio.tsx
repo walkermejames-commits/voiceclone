@@ -281,7 +281,12 @@ export function ProjectStudio({
       const result = await response.json().catch(() => ({}));
 
       if (!response.ok) {
-        throw new Error(result.error ?? "Request failed");
+        const details = result.error;
+        throw new Error(
+          typeof details === "string"
+            ? details
+            : details?.message ?? result.message ?? "Request failed",
+        );
       }
 
       setMessage(success);
@@ -319,7 +324,12 @@ export function ProjectStudio({
       const result = await response.json().catch(() => ({}));
 
       if (!response.ok) {
-        throw new Error(result.error ?? "Could not parse manuscript");
+        const details = result.error;
+        throw new Error(
+          typeof details === "string"
+            ? details
+            : details?.message ?? "Could not parse manuscript",
+        );
       }
 
       setMessage("Manuscript parsed into chapters and sentences.");

@@ -10,10 +10,11 @@
     "typecheck": "tsc --noEmit",
     "doctor": "node scripts/doctor.mjs",
     "verify:audio-play": "node scripts/verify-audio-play.mjs",
-    "test:contract": "node --test tests/contract/wav-and-policy.test.mjs tests/contract/configuration-and-regression.test.mjs",
+    "test:contract": "node --test tests/contract/*.test.mjs",
     "test:gateway": "node --test tests/contract/gateway.blackbox.test.mjs",
-    "test:voice-gateway": "npm run test:contract && npm run test:gateway",
-    "check": "npm run doctor && npm run verify:audio-play && npm run typecheck && npm run lint && npm run build"
+    "verify:voice-gateway": "tsx --test lib/server/voice-gateway/*.test.ts lib/server/consent-policy.test.ts lib/server/voice-engines/capabilities.test.ts",
+    "test:voice-gateway": "npm run test:contract && npm run verify:voice-gateway",
+    "check": "npm run doctor && npm run verify:audio-play && npm run test:voice-gateway && npm run typecheck && npm run lint && npm run build"
   },
   "dependencies": {
     "@radix-ui/react-slot": "^1.2.4",
@@ -43,6 +44,7 @@
     "framer-motion": "^12.36.0",
     "playwright": "^1.58.2",
     "tailwindcss": "^4.2.1",
+    "tsx": "^4.20.5",
     "typescript": "^5"
   }
 }
