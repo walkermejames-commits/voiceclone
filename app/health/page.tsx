@@ -4,6 +4,7 @@ import os from "node:os";
 import packageJson from "@/package.json";
 import { Badge, LinkButton, Panel } from "@/components/ui";
 import { getNarratorStatus, getVoiceEngines, listProjects } from "@/lib/server/projects";
+import { resolveEnvironmentGatewaySettings } from "@/lib/server/voice-gateway";
 import { PROJECTS_ROOT, pathExists } from "@/lib/server/storage";
 
 export const dynamic = "force-dynamic";
@@ -14,6 +15,13 @@ function statusBadge(ok: boolean) {
 
 export default async function HealthPage() {
   await mkdir(PROJECTS_ROOT, { recursive: true });
+  const envSettings = (() => {
+    try {
+      return resolveEnvironmentGatewaySettings();
+    } catch {
+      return null;
+    }
+  })();
   const [narratorStatus, projects, dataRootExists, engines] = await Promise.all([
     getNarratorStatus(),
     listProjects(),
@@ -28,8 +36,10 @@ export default async function HealthPage() {
     ["Data directory", dataRootExists ? PROJECTS_ROOT : "Missing"],
     ["Project count", String(projects.length)],
     ["Windows voices", String(narratorStatus.voiceCount)],
-    ["Local clone configured", process.env.ENABLE_LOCAL_CLONING === "true" ? "Yes" : "No"],
-    ["Local clone URL", process.env.LOCAL_VOICE_SERVER_URL || "http://localhost:7860"],
+    ["Gateway defaults source", "environment (saved project settings override these after a project is created)"],
+    ["Local clone enabled (env default)", envSettings?.enableLocalCloning ? "Yes" : "No"],
+    ["Local clone URL (env default)", envSettings?.gatewayUrl ?? "invalid"],
+    ["Gateway token configured", envSettings?.tokenConfigured ? "Yes" : "No"],
     ["SFX folder", "created per project under data/projects/{projectId}/assets"],
     ["Exports folder", "created per project under data/projects/{projectId}/exports"],
   ];
@@ -84,9 +94,13 @@ export default async function HealthPage() {
               <div className="flex flex-wrap gap-2">
                 <Badge>{engine.mode}</Badge>
                 {statusBadge(engine.availability.ok)}
+                <Badge>{engine.availability.state}</Badge>
               </div>
               <div className="mt-3 text-sm text-[var(--text-main)]">{engine.displayName}</div>
               <p className="mt-2 text-xs leading-6 text-[var(--text-soft)]">{engine.availability.message}</p>
+              <p className="mt-2 text-xs leading-6 text-[var(--text-dim)]">
+                Pace {engine.capabilities.pace} · Emotion {engine.capabilities.emotion} · Pitch {engine.capabilities.pitch} · Cloning {engine.capabilities.cloning}
+              </p>
             </div>
           ))}
         </div>

@@ -1,5 +1,9 @@
 # XTTS Server
 
+This directory is an experimental prototype. Do not start it by default.
+
+The Sprint 0 studio contract lives in `services/voice_server` (`python -m services.voice_server`). This prototype's `/generate` route and raw PCM body are incompatible with that contract and with the Next.js placeholder adapter. See `services/voice_server/MIGRATION.md`.
+
 This is the self-hosted voice service for ChipVoice Studio.
 
 It supports two deployment styles with the same API:

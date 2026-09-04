@@ -83,6 +83,7 @@ function buildSentence(
     voiceEngineUsed: null,
     generatedAt: null,
     audioPath: null,
+    generationConsentSnapshot: null,
   };
 }
 

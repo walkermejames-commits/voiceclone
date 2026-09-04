@@ -19,13 +19,17 @@ const requiredFiles = [
   "lib/server/voice-engines/registry.ts",
   "lib/server/voice-engines/windows-system-speech.ts",
   "lib/server/voice-engines/local-clone-placeholder.ts",
+  "lib/server/voice-gateway/client.ts",
+  "lib/server/consent-policy.ts",
+  "tests/contract/python/test_live_gateway_contract.py",
+  "tests/contract/next-gateway-client.test.ts",
   "package.json",
   "README.md",
   "docs/voice-clone-research-roadmap.md",
   "docs/ai-team-prompts.md",
 ];
 
-const requiredScripts = ["dev", "build", "start", "lint", "typecheck", "doctor", "check"];
+const requiredScripts = ["dev", "build", "start", "lint", "typecheck", "doctor", "check", "verify:voice-gateway", "test:contract", "test:python-contract"];
 
 async function exists(relativePath) {
   await access(path.join(root, relativePath));
