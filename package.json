@@ -10,6 +10,8 @@
     "typecheck": "tsc --noEmit",
     "doctor": "node scripts/doctor.mjs",
     "verify:audio-play": "node scripts/verify-audio-play.mjs",
+    "validate:voice-gateway-contract": "node scripts/validate-voice-gateway-contract.mjs",
+    "test:studio-gateway": "node --test tests/voice-gateway-studio-contract.test.mjs",
     "check": "npm run doctor && npm run verify:audio-play && npm run typecheck && npm run lint && npm run build"
   },
   "dependencies": {
@@ -41,5 +43,9 @@
     "playwright": "^1.58.2",
     "tailwindcss": "^4.2.1",
     "typescript": "^5"
+  },
+  "allowScripts": {
+    "sharp@0.34.5": true,
+    "unrs-resolver@1.11.1": true
   }
 }

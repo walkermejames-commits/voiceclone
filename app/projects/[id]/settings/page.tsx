@@ -31,7 +31,7 @@ export default async function SettingsPage({ params }: { params: Promise<{ id: s
             </Field>
             <label className="flex items-center gap-3 text-sm text-[var(--text-soft)]">
               <input name="enableLocalCloning" type="checkbox" value="true" defaultChecked={project.voiceEngineSettings.enableLocalCloning} />
-              Enable local cloning adapter
+              Enable versioned local voice gateway for consented clones
             </label>
             <label className="flex items-center gap-3 text-sm text-[var(--text-soft)]">
               <input name="enableExperimentalVoiceConversion" type="checkbox" value="true" defaultChecked={project.voiceEngineSettings.enableExperimentalVoiceConversion} />
@@ -56,6 +56,7 @@ export default async function SettingsPage({ params }: { params: Promise<{ id: s
                   <Badge className={engine.availability.ok ? "text-green-200" : "text-yellow-200"}>
                     {engine.availability.ok ? "available" : "unavailable"}
                   </Badge>
+                  {engine.id === "windows-system-speech" ? <Badge>Basic Windows narration — not voice cloning</Badge> : null}
                   {engine.supportsVoiceCloning ? <Badge>cloning-capable</Badge> : null}
                 </div>
                 <h3 className="mt-3 text-lg text-[var(--text-main)]">{engine.displayName}</h3>

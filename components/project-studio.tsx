@@ -412,6 +412,14 @@ export function ProjectStudio({
     );
   }
 
+  async function cancelGatewayJob(sentence: SentenceItem) {
+    await handleJsonSubmit(
+      `/api/projects/${project.id}/chapter/cancel`,
+      { chapterId: selectedChapter.id, sentenceId: sentence.id },
+      "Synthesis cancelled. You can edit the sentence and retry it.",
+    );
+  }
+
   async function saveReferenceNarrationAsset(asset: ReferenceNarrationAsset, markPrimaryStyleReference = false) {
     await handleJsonSubmit(
       `/api/projects/${project.id}/reference-assets`,
@@ -690,6 +698,13 @@ export function ProjectStudio({
                         <audio controls className="w-full max-w-sm" src={audioUrl(project.id, sentence.audioPath)} />
                       ) : null}
                     </div>
+                    {sentence.gatewayJobId ? (
+                      <div className="rounded-xl border border-[var(--line)] px-3 py-2 text-xs text-[var(--text-soft)]">
+                        Gateway job {sentence.gatewayJobStatus ?? "queued"} · {sentence.gatewayProgress ?? 0}%
+                        {sentence.gatewayError ? ` · ${sentence.gatewayError}` : ""}
+                      </div>
+                    ) : null}
+                    {sentence.appliedControls?.length ? <div className="text-xs text-[var(--text-dim)]">Engine controls applied: {sentence.appliedControls.join(", ")}. Other direction fields remain visible but are not sent unless the gateway supports them.</div> : null}
 
                     <Textarea
                       value={sentence.text}
@@ -836,6 +851,9 @@ export function ProjectStudio({
                       <Button type="button" onClick={() => void generateSentence(sentence)} disabled={isPending}>
                         {sentence.audioPath ? "Regenerate audio" : sentence.sfxTag ? "Generate SFX" : "Generate audio"}
                       </Button>
+                      {sentence.gatewayJobId && ["queued", "running"].includes(sentence.gatewayJobStatus ?? "") ? (
+                        <Button type="button" tone="secondary" onClick={() => void cancelGatewayJob(sentence)} disabled={isPending}>Cancel synthesis</Button>
+                      ) : null}
                     </div>
                   </div>
                 </Panel>

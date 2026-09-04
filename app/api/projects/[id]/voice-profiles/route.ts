@@ -13,6 +13,8 @@ export async function POST(request: Request, { params }: { params: Promise<{ id:
     mode: String(formData.get("mode") ?? "windows-system-speech") as VoiceMode,
     systemVoiceName: String(formData.get("systemVoiceName") ?? "") || null,
     cloneVoiceId: String(formData.get("cloneVoiceId") ?? "") || null,
+    referenceAssetIds: formData.getAll("referenceAssetIds").map(String),
+    permittedUse: String(formData.get("permittedUse") ?? ""),
     defaultEmotion: String(formData.get("defaultEmotion") ?? "neutral") as PerformanceEmotion,
     defaultPace: String(formData.get("defaultPace") ?? "normal") as PerformancePace,
     defaultPitch: String(formData.get("defaultPitch") ?? "normal") as PerformancePitch,

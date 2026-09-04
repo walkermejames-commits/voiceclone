@@ -1,6 +1,6 @@
 # XTTS Server
 
-This is the self-hosted voice service for ChipVoice Studio.
+This is the consent-gated, self-hosted Coqui XTTS v2 voice gateway for ChipVoice Studio. It creates real clone synthesis only from enrolled, consented references; it has no tone or synthetic fallback.
 
 It supports two deployment styles with the same API:
 
@@ -27,8 +27,8 @@ python app.py
 Then set the web app to:
 
 ```env
-VOICE_PROVIDER=local-xtts
-LOCAL_TTS_SERVER_URL=http://127.0.0.1:8020
+LOCAL_VOICE_SERVER_URL=http://127.0.0.1:8020/v1
+ENABLE_LOCAL_CLONING=true
 ```
 
 ## Run on another desktop in your LAN
@@ -45,9 +45,9 @@ python app.py
 On your laptop, point the web app to that machine:
 
 ```env
-VOICE_PROVIDER=local-xtts
-LOCAL_TTS_SERVER_URL=http://192.168.x.x:8020
+LOCAL_VOICE_SERVER_URL=http://192.168.x.x:8020/v1
 LOCAL_TTS_SERVER_TOKEN=choose-a-secret
+ENABLE_LOCAL_CLONING=true
 ```
 
 ## Notes
@@ -55,4 +55,5 @@ LOCAL_TTS_SERVER_TOKEN=choose-a-secret
 - XTTS downloads model weights on first use.
 - GPU is strongly recommended.
 - CPU-only works, but can be slow on older hardware.
-- The current MVP uses the first saved sample as the voice reference for synthesis.
+- The gateway exposes `/v1/health`, `/v1/capabilities`, consented enrollment, asynchronous synthesis jobs, cancellation, WAV retrieval, and revocation.
+- The model downloads its weights on first start. A successful real-enrolment/synthesis test still requires an installed Python environment, the XTTS model download, and an external consented reference sample.

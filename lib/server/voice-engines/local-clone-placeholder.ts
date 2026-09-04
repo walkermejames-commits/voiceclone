@@ -6,7 +6,7 @@ function enabled() {
 }
 
 function serverUrl() {
-  return process.env.LOCAL_VOICE_SERVER_URL || "http://localhost:7860";
+  return process.env.LOCAL_VOICE_SERVER_URL || "http://127.0.0.1:8020/v1";
 }
 
 async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 4000) {
@@ -21,7 +21,7 @@ async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = 4000
 
 export const localClonePlaceholderEngine: VoiceEngine = {
   id: "local-clone-placeholder",
-  displayName: "Local clone engine",
+  displayName: "Local XTTS voice gateway",
   mode: "cloned-local",
   supportsEmotion: true,
   supportsPitch: true,
@@ -29,10 +29,10 @@ export const localClonePlaceholderEngine: VoiceEngine = {
   supportsReferenceVoice: true,
   supportsVoiceCloning: true,
   notes:
-    "Scaffold for an optional local clone server. It is disabled unless ENABLE_LOCAL_CLONING=true and the local server responds.",
+    "Consent-gated Coqui XTTS v2 gateway. It reports available only when the configured real gateway responds; it has no synthetic fallback.",
   async isAvailable() {
     if (!enabled()) {
-      return { ok: false, message: "Local clone engine not configured yet. Set ENABLE_LOCAL_CLONING=true to test it." };
+      return { ok: false, message: "Local cloning is disabled. Enable it only after configuring the consent-gated XTTS gateway." };
     }
 
     try {
@@ -40,11 +40,11 @@ export const localClonePlaceholderEngine: VoiceEngine = {
       return {
         ok: response.ok,
         message: response.ok
-          ? "Local clone server responded."
+          ? "Local XTTS gateway responded."
           : `Local clone server returned HTTP ${response.status}.`,
       };
     } catch {
-      return { ok: false, message: "Local clone server is enabled but unreachable." };
+      return { ok: false, message: "Local XTTS gateway is enabled but unreachable." };
     }
   },
   async listVoices() {

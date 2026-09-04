@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 
@@ -15,6 +15,8 @@ import {
 import { dictionaryToLines, parseDictionaryInput, parseManuscriptToChapters } from "@/lib/server/parser";
 import { NarratorError, getNarratorStatus, listInstalledVoices } from "@/lib/server/narrator";
 import { getVoiceEngine, getVoiceEngineSummaries } from "@/lib/server/voice-engines/registry";
+import { GatewayError, VoiceGatewayClient } from "@/lib/server/voice-gateway/client";
+import { assertEligibleForClone } from "@/lib/server/voice-gateway/policy";
 import {
   annotatedScriptFile,
   ensureProjectScaffold,
@@ -94,6 +96,11 @@ function normaliseSentence(sentence: Partial<SentenceItem>, index: number): Sent
     voiceEngineUsed: sentence.voiceEngineUsed ?? (sentence.audioPath ? "windows-system-speech" : null),
     generatedAt: sentence.generatedAt ?? null,
     audioPath: sentence.audioPath ?? null,
+    gatewayJobId: sentence.gatewayJobId ?? null,
+    gatewayJobStatus: sentence.gatewayJobStatus ?? null,
+    gatewayProgress: sentence.gatewayProgress ?? null,
+    gatewayError: sentence.gatewayError ?? null,
+    appliedControls: sentence.appliedControls ?? [],
   };
 }
 
@@ -151,6 +158,12 @@ function createWindowsVoiceProfile(project: ProjectRecord, createdAt = nowIso())
     accentNotes: "",
     pronunciationDictionary: project.narrator.pronunciationDictionary,
     consentStatus: "reference-only",
+    profileVersion: 1,
+    modelVersion: null,
+    enrollmentStatus: "not-enrolled",
+    permittedUse: "Windows narration only",
+    consent: null,
+    sourceHashes: [],
     createdAt,
     updatedAt: createdAt,
   };
@@ -159,10 +172,11 @@ function createWindowsVoiceProfile(project: ProjectRecord, createdAt = nowIso())
 function defaultVoiceEngineSettings() {
   return {
     defaultEngineId: process.env.VOICE_ENGINE_DEFAULT || "windows-system-speech",
-    localVoiceServerUrl: process.env.LOCAL_VOICE_SERVER_URL || "http://localhost:7860",
+    localVoiceServerUrl: process.env.LOCAL_VOICE_SERVER_URL || process.env.LOCAL_TTS_SERVER_URL || "http://127.0.0.1:8020/v1",
     enableLocalCloning: process.env.ENABLE_LOCAL_CLONING === "true",
     enableExperimentalVoiceConversion: process.env.ENABLE_EXPERIMENTAL_VOICE_CONVERSION === "true",
     outputFormat: "wav" as const,
+    gatewayLanguage: "en",
   };
 }
 
@@ -229,6 +243,12 @@ function normaliseVoiceProfiles(project: ProjectRecord, characters: CharacterPro
     defaultEnergy: profile.defaultEnergy ?? "normal",
     pronunciationDictionary: profile.pronunciationDictionary ?? {},
     consentStatus: profile.consentStatus ?? "unknown",
+    profileVersion: profile.profileVersion ?? 1,
+    modelVersion: profile.modelVersion ?? null,
+    enrollmentStatus: profile.enrollmentStatus ?? (profile.cloneVoiceId ? "ready" : "not-enrolled"),
+    permittedUse: profile.permittedUse ?? "",
+    consent: profile.consent ?? null,
+    sourceHashes: profile.sourceHashes ?? [],
     createdAt: profile.createdAt ?? project.createdAt,
     updatedAt: profile.updatedAt ?? project.updatedAt,
   }));
@@ -776,6 +796,12 @@ export async function saveVoiceProfile(projectId: string, payload: Partial<Voice
     accentNotes: payload.accentNotes ?? existing?.accentNotes ?? "",
     pronunciationDictionary: payload.pronunciationDictionary ?? existing?.pronunciationDictionary ?? {},
     consentStatus: payload.consentStatus ?? existing?.consentStatus ?? "unknown",
+    profileVersion: existing?.profileVersion ?? 1,
+    modelVersion: existing?.modelVersion ?? null,
+    enrollmentStatus: existing?.enrollmentStatus ?? "not-enrolled",
+    permittedUse: payload.permittedUse ?? existing?.permittedUse ?? "",
+    consent: payload.consent ?? existing?.consent ?? null,
+    sourceHashes: existing?.sourceHashes ?? [],
     createdAt: existing?.createdAt ?? timestamp,
     updatedAt: timestamp,
   };
@@ -786,12 +812,44 @@ export async function saveVoiceProfile(projectId: string, payload: Partial<Voice
   return project;
 }
 
+export async function enrollVoiceProfile(projectId: string, profileId: string, consent: NonNullable<VoiceProfile["consent"]>) {
+  const project = await getProject(projectId);
+  const profile = project.voiceProfiles.find((item) => item.id === profileId);
+  if (!profile) throw new Error("Voice profile not found.");
+  if (profile.mode !== "cloned-local") throw new GatewayError("VALIDATION_ERROR", "Choose Local enrolled clone before enrolling a voice.");
+  if (!project.voiceEngineSettings.enableLocalCloning) throw new GatewayError("ENGINE_UNAVAILABLE", "Local cloning is disabled for this project.");
+  const assets = profile.referenceAssetIds.map((assetId) => project.referenceNarrationAssets.find((asset) => asset.id === assetId)).filter((asset): asset is ReferenceNarrationAsset => Boolean(asset));
+  const hashes = await Promise.all(assets.map(async (asset) => createHash("sha256").update(await readFile(safeProjectPath(project.id, asset.filePath))).digest("hex")));
+  const consentRecord = { ...consent, sourceHashes: hashes };
+  profile.consent = consentRecord;
+  assertEligibleForClone(project, profile, assets, "enrollment");
+  profile.enrollmentStatus = "pending";
+  const gateway = new VoiceGatewayClient(project.voiceEngineSettings.localVoiceServerUrl);
+  try {
+    const voice = await gateway.enroll(profile.displayName, consentRecord, await Promise.all(assets.map(async (asset) => ({ name: asset.originalFilename, type: asset.format ? `audio/${asset.format.replace(".", "")}` : "audio/wav", buffer: await readFile(safeProjectPath(project.id, asset.filePath)) }))));
+    profile.cloneVoiceId = voice.voiceId;
+    profile.profileVersion += 1;
+    profile.modelVersion = `${voice.engineId}@${voice.capabilities.engineRevision}`;
+    profile.enrollmentStatus = voice.status === "ready" ? "ready" : "failed";
+    profile.sourceHashes = voice.sourceHashes;
+    profile.consent = voice.consent as VoiceProfile["consent"];
+    profile.permittedUse = voice.consent.allowedUses.join(", ");
+  } catch (error) {
+    profile.enrollmentStatus = "failed";
+    await saveProject(project);
+    throw error;
+  }
+  await saveProject(project);
+  return project;
+}
+
 export async function updateVoiceEngineSettings(projectId: string, payload: Partial<ProjectRecord["voiceEngineSettings"]>) {
   const project = await getProject(projectId);
   project.voiceEngineSettings = {
     ...project.voiceEngineSettings,
     ...payload,
     outputFormat: "wav",
+    gatewayLanguage: payload.gatewayLanguage ?? project.voiceEngineSettings.gatewayLanguage ?? "en",
   };
   await saveProject(project);
   return project;
@@ -1238,34 +1296,38 @@ async function ensureSentenceAudio(project: ProjectRecord, chapter: ChapterItem,
     ? project.voiceProfiles.find((profile) => profile.id === character.assignedVoiceId)
     : null;
   const engine = getVoiceEngine(voiceProfile?.engineId ?? project.voiceEngineSettings.defaultEngineId);
-  const voiceId = voiceProfile?.systemVoiceName || voiceProfile?.cloneVoiceId || project.narrator.voice;
-  const referenceAudioPath =
-    voiceProfile?.referenceAssetIds
-      .map((assetId) => project.referenceNarrationAssets.find((asset) => asset.id === assetId)?.filePath)
-      .find(Boolean) ?? null;
-
-  if (engine.supportsVoiceCloning && !project.consentConfirmedForVoiceReferences) {
-    throw new Error("Confirm rights/consent for reference voices before using a cloning-capable engine.");
+  if (voiceProfile?.mode === "cloned-local") {
+    if (!project.voiceEngineSettings.enableLocalCloning) throw new GatewayError("ENGINE_UNAVAILABLE", "Local cloning is disabled for this project.");
+    if (!voiceProfile.cloneVoiceId || voiceProfile.enrollmentStatus !== "ready") throw new GatewayError("VOICE_NOT_FOUND", "This character has no ready enrolled clone.");
+    const assets = voiceProfile.referenceAssetIds.map((assetId) => project.referenceNarrationAssets.find((asset) => asset.id === assetId)).filter((asset): asset is ReferenceNarrationAsset => Boolean(asset));
+    assertEligibleForClone(project, voiceProfile, assets, "synthesis");
+    const gateway = new VoiceGatewayClient(project.voiceEngineSettings.localVoiceServerUrl);
+    const capabilities = await gateway.capabilities();
+    const controls = {
+      emotion: capabilities.supportsEmotion ? sentence.emotion : null,
+      pace: capabilities.supportsPace ? sentence.performancePace : null,
+      pitch: capabilities.supportsPitch ? sentence.pitch : null,
+      energy: capabilities.supportsEnergy ? sentence.energy : null,
+      stylePrompt: capabilities.supportsStylePrompt ? [voiceProfile.accentNotes, sentence.stageDirections, sentence.emphasisWords.length ? `Emphasise: ${sentence.emphasisWords.join(", ")}` : ""].filter(Boolean).join("\n") || null : null,
+      guidePerformance: capabilities.supportsGuidePerformance ? false : null,
+    };
+    const appliedControls = Object.entries(controls).filter(([, value]) => value !== null).map(([key]) => key);
+    const job = await gateway.submit({ requestId: randomUUID(), projectId: project.id, voiceId: voiceProfile.cloneVoiceId, text: sentence.text, language: project.voiceEngineSettings.gatewayLanguage, seed: 0, controls, output: { format: "wav", sampleRateHz: 24000, channels: 1, bitDepth: 16 } });
+    sentence.gatewayJobId = job.jobId; sentence.gatewayJobStatus = job.status; sentence.gatewayProgress = job.progress.percent; sentence.gatewayError = null; sentence.appliedControls = appliedControls;
+    let current = job;
+    const deadline = Date.now() + 90_000;
+    while (["queued", "running"].includes(current.status) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 350));
+      current = await gateway.job(current.jobId);
+      sentence.gatewayJobStatus = current.status; sentence.gatewayProgress = current.progress.percent;
+    }
+    if (current.status !== "succeeded") { sentence.gatewayError = current.error?.message ?? "Gateway job did not complete."; sentence.generationStatus = "failed"; throw new GatewayError(current.error?.code ?? "ENGINE_UNAVAILABLE", sentence.gatewayError, current.error?.retryable); }
+    await writeBufferFile(outputPath, await gateway.audio(current.jobId));
+  } else {
+    // Windows narration is an explicit, separate non-cloning choice.
+    await engine.synthesizeLine({ text: sentence.text, voiceId: voiceProfile?.systemVoiceName || project.narrator.voice, emotion: sentence.emotion, pace: sentence.performancePace, pitch: sentence.pitch, energy: sentence.energy, pauseBeforeMs: sentence.pauseBeforeMs, pauseAfterMs: sentence.pauseAfterMs, emphasisWords: sentence.emphasisWords, pronunciationDictionary: { ...project.narrator.pronunciationDictionary, ...voiceProfile?.pronunciationDictionary, ...sentence.pronunciationOverrides }, outputPath });
+    sentence.appliedControls = ["pace", "pauses", "pronunciation"];
   }
-
-  await engine.synthesizeLine({
-    text: sentence.text,
-    voiceId,
-    referenceAudioPath,
-    emotion: sentence.emotion,
-    pace: sentence.performancePace,
-    pitch: sentence.pitch,
-    energy: sentence.energy,
-    pauseBeforeMs: sentence.pauseBeforeMs,
-    pauseAfterMs: sentence.pauseAfterMs,
-    emphasisWords: sentence.emphasisWords,
-    pronunciationDictionary: {
-      ...project.narrator.pronunciationDictionary,
-      ...voiceProfile?.pronunciationDictionary,
-      ...sentence.pronunciationOverrides,
-    },
-    outputPath,
-  });
 
   sentence.audioPath = relativePath;
   sentence.generationStatus = "generated";
@@ -1310,7 +1372,14 @@ export async function generateSentence(
   sentence.emphasisWords = payload.emphasisWords ?? sentence.emphasisWords;
   sentence.stageDirections = payload.stageDirections ?? sentence.stageDirections;
   sentence.ambienceTags = payload.ambienceTags ?? sentence.ambienceTags;
-  await ensureSentenceAudio(project, chapter, sentence);
+  try {
+    await ensureSentenceAudio(project, chapter, sentence);
+  } catch (error) {
+    sentence.generationStatus = "failed";
+    sentence.gatewayError = error instanceof Error ? error.message : "Generation failed";
+    await saveProject(project);
+    throw error;
+  }
   rebuildScenes(project);
   await saveProject(project);
   return project;
@@ -1341,6 +1410,38 @@ export async function generateChapter(projectId: string, chapterId: string) {
   const relativePath = path.posix.join("audio", "chapters", `${chapter.id}.wav`);
   await writeBufferFile(safeProjectPath(project.id, relativePath), concatWavFiles(clips));
   chapter.previewAudioPath = relativePath;
+  await saveProject(project);
+  return project;
+}
+
+export async function cancelSentenceGatewayJob(projectId: string, chapterId: string, sentenceId: string) {
+  const project = await getProject(projectId);
+  const chapter = locateChapter(project, chapterId);
+  const sentence = locateSentence(chapter, sentenceId);
+  if (!sentence.gatewayJobId || !["queued", "running"].includes(sentence.gatewayJobStatus ?? "")) {
+    throw new GatewayError("JOB_NOT_FOUND", "This sentence has no active gateway job.");
+  }
+  const gateway = new VoiceGatewayClient(project.voiceEngineSettings.localVoiceServerUrl);
+  const job = await gateway.cancel(sentence.gatewayJobId);
+  sentence.gatewayJobStatus = job.status;
+  sentence.gatewayProgress = job.progress.percent;
+  sentence.gatewayError = job.status === "cancelled" ? "Generation cancelled. Edit or retry this sentence." : job.error?.message ?? null;
+  sentence.generationStatus = "idle";
+  await saveProject(project);
+  return project;
+}
+
+export async function revokeVoiceProfile(projectId: string, profileId: string) {
+  const project = await getProject(projectId);
+  const profile = project.voiceProfiles.find((item) => item.id === profileId);
+  if (!profile) throw new Error("Voice profile not found.");
+  if (profile.mode !== "cloned-local" || !profile.cloneVoiceId) throw new GatewayError("VOICE_NOT_FOUND", "This profile has no enrolled clone to revoke.");
+  const gateway = new VoiceGatewayClient(project.voiceEngineSettings.localVoiceServerUrl);
+  const voice = await gateway.revoke(profile.cloneVoiceId);
+  profile.consent = voice.consent as VoiceProfile["consent"];
+  profile.consentStatus = "revoked";
+  profile.enrollmentStatus = "revoked";
+  profile.updatedAt = nowIso();
   await saveProject(project);
   return project;
 }
