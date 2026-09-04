@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { jsonPublicError } from "@/lib/server/http-error";
 import { generateSentence, saveSentence } from "@/lib/server/projects";
 
 export async function POST(
@@ -15,9 +16,6 @@ export async function POST(
         : await saveSentence(id, body);
     return NextResponse.json(project);
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Sentence action failed" },
-      { status: 400 },
-    );
+    return jsonPublicError(error);
   }
 }

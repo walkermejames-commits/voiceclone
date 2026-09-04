@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 
+import { jsonPublicError } from "@/lib/server/http-error";
 import { generateChapter } from "@/lib/server/projects";
 
 export async function POST(
@@ -12,9 +13,6 @@ export async function POST(
     const project = await generateChapter(id, body.chapterId);
     return NextResponse.json(project);
   } catch (error) {
-    return NextResponse.json(
-      { error: error instanceof Error ? error.message : "Chapter generation failed" },
-      { status: 400 },
-    );
+    return jsonPublicError(error);
   }
 }

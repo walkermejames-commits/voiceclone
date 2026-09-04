@@ -16,21 +16,7 @@ export type VoiceMode =
   | "cloned-local"
   | "synthetic-local"
   | "external-placeholder";
-export type ConsentStatus = "unknown" | "confirmed" | "denied" | "revoked" | "reference-only";
-export interface VoiceConsentRecord {
-  subjectName: string;
-  subjectRole: "voice-owner" | "performer";
-  confirmedBy: string;
-  confirmedAt: string;
-  evidenceReference: string;
-  allowedUses: Array<"enrollment" | "synthesis" | "evaluation" | "export">;
-  expiresAt: string | null;
-  status: "confirmed" | "denied" | "revoked" | "reference-only" | "unknown";
-  revoked: boolean;
-  revokedAt: string | null;
-  sourceHashes: string[];
-  notes: string;
-}
+export type ConsentStatus = "unknown" | "confirmed" | "denied" | "reference-only";
 export type PerformanceEmotion =
   | "neutral"
   | "warm"
@@ -140,11 +126,15 @@ export interface SentenceItem {
   voiceEngineUsed: string | null;
   generatedAt: string | null;
   audioPath: string | null;
-  gatewayJobId?: string | null;
-  gatewayJobStatus?: "queued" | "running" | "succeeded" | "failed" | "cancelled" | null;
-  gatewayProgress?: number | null;
-  gatewayError?: string | null;
-  appliedControls?: string[];
+  generationConsentSnapshot: {
+    intendedUse: "enrollment" | "synthesis";
+    projectConsentConfirmed: boolean;
+    profileId: string;
+    profileConsentStatus: ConsentStatus;
+    assetIds: string[];
+    sourceHashes: string[];
+    evidenceReferences: string[];
+  } | null;
 }
 
 export interface ChapterItem {
@@ -288,12 +278,11 @@ export interface VoiceProfile {
   accentNotes: string;
   pronunciationDictionary: Record<string, string>;
   consentStatus: ConsentStatus;
-  profileVersion: number;
-  modelVersion: string | null;
-  enrollmentStatus: "not-enrolled" | "pending" | "ready" | "failed" | "revoked" | "deleted";
-  permittedUse: string;
-  consent: VoiceConsentRecord | null;
-  sourceHashes: string[];
+  consentConfirmedBy: string | null;
+  consentConfirmedAt: string | null;
+  consentExpiresAt: string | null;
+  consentRevokedAt: string | null;
+  consentEvidenceReference: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -347,7 +336,6 @@ export interface VoiceEngineSettings {
   enableLocalCloning: boolean;
   enableExperimentalVoiceConversion: boolean;
   outputFormat: "wav";
-  gatewayLanguage: string;
 }
 
 export interface ProjectRecord {

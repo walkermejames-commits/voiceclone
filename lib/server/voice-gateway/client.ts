@@ -1,61 +1,236 @@
-import { z } from "zod";
+import { GatewayError } from "./errors";
+import {
+  capabilitiesSchema,
+  gatewayErrorSchema,
+  healthSchema,
+  jobSchema,
+  voiceSchema,
+  type GatewayCapabilities,
+  type GatewayHealth,
+  type GatewayJob,
+  type GatewayVoice,
+} from "./schemas";
+import { assertParseableWav } from "./wav";
 
-const gatewayErrorSchema = z.object({ error: z.object({ code: z.string(), message: z.string(), retryable: z.boolean() }) });
-export const capabilitiesSchema = z.object({
-  engineId: z.string(), engineKind: z.string(), engineRevision: z.string(), displayName: z.string(), description: z.string(),
-  supportsCloning: z.boolean(), supportsEmotion: z.boolean(), supportsPace: z.boolean(), supportsPitch: z.boolean(), supportsEnergy: z.boolean(),
-  supportsStylePrompt: z.boolean(), supportsGuidePerformance: z.boolean(), supportsStreaming: z.boolean(), supportsDiarization: z.boolean(),
-  languages: z.array(z.string()).min(1), output: z.object({ formats: z.array(z.literal("wav")), codec: z.literal("pcm_s16le"), channels: z.literal(1), bitDepth: z.literal(16), defaultSampleRateHz: z.literal(24000), sampleRatesHz: z.array(z.literal(24000)) }),
-}).strict();
-const consentSchema = z.object({ subjectName: z.string(), subjectRole: z.enum(["voice-owner", "performer"]), confirmedBy: z.string(), confirmedAt: z.string(), evidenceReference: z.string(), allowedUses: z.array(z.string()), expiresAt: z.string().nullable(), status: z.string(), revoked: z.boolean(), revokedAt: z.string().nullable(), sourceHashes: z.array(z.string()), notes: z.string().optional() });
-export const voiceSchema = z.object({ voiceId: z.string(), profileName: z.string(), status: z.enum(["ready", "deleted"]), createdAt: z.string(), updatedAt: z.string(), engineId: z.string(), engineKind: z.string(), sampleCount: z.number(), sourceHashes: z.array(z.string()), samples: z.array(z.object({ sampleId: z.string(), sha256: z.string(), durationMs: z.number(), sampleRateHz: z.number(), channels: z.number(), byteLength: z.number() })), consent: consentSchema, capabilities: capabilitiesSchema }).strict();
-export const jobSchema = z.object({ jobId: z.string(), requestId: z.string(), projectId: z.string(), voiceId: z.string(), status: z.enum(["queued", "running", "succeeded", "failed", "cancelled"]), progress: z.object({ percent: z.number(), stage: z.string(), message: z.string() }), createdAt: z.string(), updatedAt: z.string(), startedAt: z.string().nullable(), completedAt: z.string().nullable(), error: z.object({ code: z.string(), message: z.string(), retryable: z.boolean() }).nullable(), manifest: z.record(z.string(), z.unknown()).nullable() }).strict();
-
-export type GatewayCapabilities = z.infer<typeof capabilitiesSchema>;
-export type GatewayVoice = z.infer<typeof voiceSchema>;
-export type GatewayJob = z.infer<typeof jobSchema>;
-
-export class GatewayError extends Error { constructor(public code: string, message: string, public retryable = false) { super(message); } }
-
-function baseUrl(value: string) {
-  const url = new URL(value);
-  if (url.protocol !== "http:" && url.protocol !== "https:") throw new GatewayError("VALIDATION_ERROR", "Gateway URL must use HTTP or HTTPS.");
-  if (url.username || url.password) throw new GatewayError("VALIDATION_ERROR", "Gateway URL must not contain credentials.");
-  return url.toString().replace(/\/$/, "").replace(/\/v1$/, "") + "/v1";
+export interface GatewayClientOptions {
+  baseUrl: string;
+  token?: string;
+  tokenHeader?: string;
+  connectTimeoutMs?: number;
+  requestTimeoutMs?: number;
+  pollTimeoutMs?: number;
+  fetchImpl?: typeof fetch;
+  sleep?: (ms: number) => Promise<void>;
 }
-function headers(extra: HeadersInit = {}) { return { ...extra, ...(process.env.LOCAL_TTS_SERVER_TOKEN ? { "X-ChipVoice-Token": process.env.LOCAL_TTS_SERVER_TOKEN } : {}) }; }
-async function request(url: string, init: RequestInit, timeout = 10_000) {
-  const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), timeout);
-  try { return await fetch(url, { ...init, headers: headers(init.headers), signal: controller.signal, cache: "no-store" }); }
-  catch { throw new GatewayError("ENGINE_UNAVAILABLE", "The configured local voice gateway is unreachable.", true); }
-  finally { clearTimeout(timer); }
-}
-async function bodyOrError(response: Response) {
-  const json: unknown = await response.json().catch(() => null);
-  if (!response.ok) { const parsed = gatewayErrorSchema.safeParse(json); throw new GatewayError(parsed.success ? parsed.data.error.code : "ENGINE_UNAVAILABLE", parsed.success ? parsed.data.error.message : `Voice gateway returned HTTP ${response.status}.`, parsed.success && parsed.data.error.retryable); }
-  return json;
-}
-export function isWav(buffer: Buffer) { return buffer.length >= 44 && buffer.subarray(0, 4).toString() === "RIFF" && buffer.subarray(8, 12).toString() === "WAVE"; }
 
-export class VoiceGatewayClient {
-  readonly base: string;
-  constructor(url: string) { this.base = baseUrl(url); }
-  async capabilities() { return capabilitiesSchema.parse(await bodyOrError(await request(`${this.base}/capabilities`, { method: "GET" }))); }
-  async enroll(profileName: string, consentRecord: unknown, samples: Array<{ name: string; type: string; buffer: Buffer }>) {
-    const form = new FormData(); form.set("profileName", profileName); form.set("consentRecord", JSON.stringify(consentRecord));
-    for (const sample of samples) form.append("samples", new Blob([new Uint8Array(sample.buffer)], { type: sample.type || "audio/wav" }), sample.name);
-    return voiceSchema.parse(await bodyOrError(await request(`${this.base}/voices`, { method: "POST", body: form }, 60_000)));
+export interface EnrollmentSample {
+  filename: string;
+  bytes: Buffer;
+  contentType?: string;
+}
+
+export interface SynthesisRequestBody {
+  requestId: string;
+  projectId: string;
+  voiceId: string;
+  text: string;
+  language: string;
+  seed: number;
+  controls: Record<string, unknown>;
+  output: {
+    format: "wav";
+    sampleRate: number;
+    channels: 1;
+  };
+}
+
+const DEFAULT_CONNECT_MS = 3000;
+const DEFAULT_REQUEST_MS = 10_000;
+const DEFAULT_POLL_MS = 30_000;
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+export function createVoiceGatewayClient(options: GatewayClientOptions) {
+  const baseUrl = options.baseUrl.replace(/\/+$/, "");
+  const fetchImpl = options.fetchImpl ?? fetch;
+  const wait = options.sleep ?? sleep;
+  const tokenHeader = options.tokenHeader ?? "X-ChipVoice-Token";
+  const connectTimeoutMs = options.connectTimeoutMs ?? DEFAULT_CONNECT_MS;
+  const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_MS;
+  const pollTimeoutMs = options.pollTimeoutMs ?? DEFAULT_POLL_MS;
+
+  function headers(extra?: HeadersInit): Headers {
+    const result = new Headers(extra);
+    if (options.token) {
+      result.set(tokenHeader, options.token);
+    }
+    return result;
   }
-  async submit(input: unknown) { return jobSchema.parse(await bodyOrError(await request(`${this.base}/synthesis`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(input) }))); }
-  async job(jobId: string) { return jobSchema.parse(await bodyOrError(await request(`${this.base}/jobs/${encodeURIComponent(jobId)}`, { method: "GET" }))); }
-  async cancel(jobId: string) { return jobSchema.parse(await bodyOrError(await request(`${this.base}/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" }))); }
-  async audio(jobId: string) {
-    const response = await request(`${this.base}/jobs/${encodeURIComponent(jobId)}/audio`, { method: "GET" }, 60_000);
-    if (!response.ok) { await bodyOrError(response); }
-    if (response.headers.get("content-type")?.split(";", 1)[0] !== "audio/wav") throw new GatewayError("INVALID_AUDIO", "Voice gateway returned audio with an unexpected content type.");
-    const output = Buffer.from(await response.arrayBuffer());
-    if (!isWav(output)) throw new GatewayError("INVALID_AUDIO", "Voice gateway returned invalid WAV audio.");
-    return output;
+
+  async function request(path: string, init: RequestInit, timeoutMs = requestTimeoutMs): Promise<Response> {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetchImpl(`${baseUrl}${path}`, {
+        ...init,
+        headers: headers(init.headers),
+        signal: controller.signal,
+      });
+    } catch (error) {
+      if (error instanceof Error && error.name === "AbortError") {
+        throw new GatewayError("GATEWAY_TIMEOUT", "The local voice gateway timed out.", 504);
+      }
+      throw new GatewayError("GATEWAY_UNREACHABLE", "The local voice gateway is enabled but unreachable.", 503);
+    } finally {
+      clearTimeout(timer);
+    }
   }
-  async revoke(voiceId: string) { return voiceSchema.parse(await bodyOrError(await request(`${this.base}/voices/${encodeURIComponent(voiceId)}/revoke`, { method: "POST" }))); }
+
+  async function readJson(response: Response): Promise<unknown> {
+    const text = await response.text();
+    if (!text) {
+      return {};
+    }
+    try {
+      return JSON.parse(text) as unknown;
+    } catch {
+      throw new GatewayError("GATEWAY_INVALID_RESPONSE", "The local voice gateway returned invalid JSON.");
+    }
+  }
+
+  function throwMappedError(payload: unknown, fallbackStatus: number): never {
+    const parsed = gatewayErrorSchema.safeParse(payload);
+    if (parsed.success) {
+      const status =
+        parsed.data.error.code === "UNAUTHORIZED"
+          ? 401
+          : parsed.data.error.code === "VOICE_NOT_FOUND" || parsed.data.error.code === "JOB_NOT_FOUND"
+            ? 404
+            : fallbackStatus;
+      throw new GatewayError(parsed.data.error.code, parsed.data.error.message, status);
+    }
+    throw new GatewayError("GATEWAY_INVALID_RESPONSE", "The local voice gateway returned an unexpected error.", fallbackStatus);
+  }
+
+  async function parseOrThrow<T>(
+    response: Response,
+    schema: { safeParse: (value: unknown) => { success: true; data: T } | { success: false } },
+    fallbackMessage: string,
+  ): Promise<T> {
+    const payload = await readJson(response);
+    if (!response.ok) {
+      throwMappedError(payload, response.status);
+    }
+    const parsed = schema.safeParse(payload);
+    if (!parsed.success) {
+      throw new GatewayError("GATEWAY_INVALID_RESPONSE", fallbackMessage);
+    }
+    return parsed.data;
+  }
+
+  return {
+    baseUrl,
+    async getHealth(): Promise<GatewayHealth> {
+      const response = await request("/v1/health", { method: "GET" }, connectTimeoutMs);
+      return parseOrThrow(response, healthSchema, "The gateway health response was malformed.");
+    },
+    async getCapabilities(): Promise<GatewayCapabilities> {
+      const response = await request("/v1/capabilities", { method: "GET" }, connectTimeoutMs);
+      return parseOrThrow(response, capabilitiesSchema, "The gateway capability response was malformed.");
+    },
+    async enrollVoice(input: {
+      profileName: string;
+      consentRecord: Record<string, unknown>;
+      samples: EnrollmentSample[];
+    }): Promise<GatewayVoice> {
+      const form = new FormData();
+      form.set("profileName", input.profileName);
+      form.set("consentRecord", JSON.stringify(input.consentRecord));
+      for (const sample of input.samples) {
+        const bytes = new Uint8Array(sample.bytes);
+        form.append("samples", new Blob([bytes], { type: sample.contentType ?? "audio/wav" }), sample.filename);
+      }
+      const response = await request("/v1/voices", { method: "POST", body: form }, requestTimeoutMs);
+      return parseOrThrow(response, voiceSchema, "The gateway enrollment response was malformed.");
+    },
+    async getVoice(voiceId: string): Promise<GatewayVoice> {
+      const response = await request(`/v1/voices/${encodeURIComponent(voiceId)}`, { method: "GET" });
+      return parseOrThrow(response, voiceSchema, "The gateway voice response was malformed.");
+    },
+    async deleteVoice(voiceId: string): Promise<void> {
+      const response = await request(`/v1/voices/${encodeURIComponent(voiceId)}`, { method: "DELETE" });
+      if (!response.ok) {
+        throwMappedError(await readJson(response), response.status);
+      }
+    },
+    async submitSynthesis(body: SynthesisRequestBody): Promise<GatewayJob> {
+      const response = await request("/v1/synthesis", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (response.status !== 202 && !response.ok) {
+        throwMappedError(await readJson(response), response.status);
+      }
+      const payload = await readJson(response);
+      const parsed = jobSchema.safeParse(payload);
+      if (!parsed.success) {
+        throw new GatewayError("GATEWAY_INVALID_RESPONSE", "The gateway synthesis response was malformed.");
+      }
+      return parsed.data;
+    },
+    async getJob(jobId: string): Promise<GatewayJob> {
+      const response = await request(`/v1/jobs/${encodeURIComponent(jobId)}`, { method: "GET" });
+      return parseOrThrow(response, jobSchema, "The gateway job response was malformed.");
+    },
+    async cancelJob(jobId: string): Promise<GatewayJob> {
+      const response = await request(`/v1/jobs/${encodeURIComponent(jobId)}`, { method: "DELETE" });
+      return parseOrThrow(response, jobSchema, "The gateway cancellation response was malformed.");
+    },
+    async getJobAudio(jobId: string): Promise<Buffer> {
+      const response = await request(`/v1/jobs/${encodeURIComponent(jobId)}/audio`, { method: "GET" }, pollTimeoutMs);
+      if (!response.ok) {
+        const payload = await readJson(response).catch(() => ({}));
+        throwMappedError(payload, response.status);
+      }
+      const contentType = response.headers.get("content-type") ?? "";
+      const buffer = Buffer.from(await response.arrayBuffer());
+      assertParseableWav(buffer, contentType);
+      return buffer;
+    },
+    async waitForJob(jobId: string): Promise<GatewayJob> {
+      const started = Date.now();
+      let delay = 100;
+      while (Date.now() - started < pollTimeoutMs) {
+        const job = await this.getJob(jobId);
+        const lifecycle = job.state ?? job.status;
+        if (lifecycle === "succeeded") {
+          return job;
+        }
+        if (lifecycle === "failed") {
+          throw new GatewayError(
+            job.error?.code ?? "JOB_FAILED",
+            job.error?.message ?? "The local voice gateway job failed.",
+          );
+        }
+        if (lifecycle === "cancelled") {
+          throw new GatewayError("JOB_FAILED", "The local voice gateway job was cancelled.");
+        }
+        await wait(delay);
+        delay = Math.min(delay * 2, 2000);
+      }
+      throw new GatewayError("GATEWAY_TIMEOUT", "Timed out waiting for the local voice gateway job.", 504);
+    },
+    async synthesizeToWav(body: SynthesisRequestBody): Promise<{ job: GatewayJob; audio: Buffer }> {
+      const submitted = await this.submitSynthesis(body);
+      const lifecycle = submitted.state ?? submitted.status;
+      const job = lifecycle === "succeeded" ? submitted : await this.waitForJob(submitted.jobId);
+      const audio = await this.getJobAudio(job.jobId);
+      return { job, audio };
+    },
+  };
 }
+
+export type VoiceGatewayClient = ReturnType<typeof createVoiceGatewayClient>;

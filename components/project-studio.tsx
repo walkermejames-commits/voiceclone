@@ -281,7 +281,12 @@ export function ProjectStudio({
       const result = await response.json().catch(() => ({}));
 
       if (!response.ok) {
-        throw new Error(result.error ?? "Request failed");
+        const details = result.error;
+        throw new Error(
+          typeof details === "string"
+            ? details
+            : details?.message ?? result.message ?? "Request failed",
+        );
       }
 
       setMessage(success);
@@ -319,7 +324,12 @@ export function ProjectStudio({
       const result = await response.json().catch(() => ({}));
 
       if (!response.ok) {
-        throw new Error(result.error ?? "Could not parse manuscript");
+        const details = result.error;
+        throw new Error(
+          typeof details === "string"
+            ? details
+            : details?.message ?? "Could not parse manuscript",
+        );
       }
 
       setMessage("Manuscript parsed into chapters and sentences.");
@@ -409,14 +419,6 @@ export function ProjectStudio({
       `/api/projects/${project.id}/chapter`,
       { chapterId: selectedChapter.id },
       "Chapter preview assembled.",
-    );
-  }
-
-  async function cancelGatewayJob(sentence: SentenceItem) {
-    await handleJsonSubmit(
-      `/api/projects/${project.id}/chapter/cancel`,
-      { chapterId: selectedChapter.id, sentenceId: sentence.id },
-      "Synthesis cancelled. You can edit the sentence and retry it.",
     );
   }
 
@@ -698,13 +700,6 @@ export function ProjectStudio({
                         <audio controls className="w-full max-w-sm" src={audioUrl(project.id, sentence.audioPath)} />
                       ) : null}
                     </div>
-                    {sentence.gatewayJobId ? (
-                      <div className="rounded-xl border border-[var(--line)] px-3 py-2 text-xs text-[var(--text-soft)]">
-                        Gateway job {sentence.gatewayJobStatus ?? "queued"} · {sentence.gatewayProgress ?? 0}%
-                        {sentence.gatewayError ? ` · ${sentence.gatewayError}` : ""}
-                      </div>
-                    ) : null}
-                    {sentence.appliedControls?.length ? <div className="text-xs text-[var(--text-dim)]">Engine controls applied: {sentence.appliedControls.join(", ")}. Other direction fields remain visible but are not sent unless the gateway supports them.</div> : null}
 
                     <Textarea
                       value={sentence.text}
@@ -851,9 +846,6 @@ export function ProjectStudio({
                       <Button type="button" onClick={() => void generateSentence(sentence)} disabled={isPending}>
                         {sentence.audioPath ? "Regenerate audio" : sentence.sfxTag ? "Generate SFX" : "Generate audio"}
                       </Button>
-                      {sentence.gatewayJobId && ["queued", "running"].includes(sentence.gatewayJobStatus ?? "") ? (
-                        <Button type="button" tone="secondary" onClick={() => void cancelGatewayJob(sentence)} disabled={isPending}>Cancel synthesis</Button>
-                      ) : null}
                     </div>
                   </div>
                 </Panel>

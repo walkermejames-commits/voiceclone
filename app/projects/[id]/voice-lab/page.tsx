@@ -4,14 +4,15 @@ import { ProjectNav } from "@/components/project-nav";
 import { Badge, Button, Field, Input, Panel, Select, Textarea } from "@/components/ui";
 import { getProject, getVoiceEngines } from "@/lib/server/projects";
 
-const CONSENT = ["unknown", "confirmed", "denied", "revoked", "reference-only"];
-const MODES = ["windows-system-speech", "cloned-local"];
+const CONSENT = ["unknown", "confirmed", "denied", "reference-only"];
+const MODES = ["windows-system-speech", "cloned-local", "synthetic-local", "external-placeholder"];
 const EMOTIONS = ["neutral", "warm", "angry", "frightened", "amused", "commanding", "whisper", "formal", "frantic"];
 
 export default async function VoiceLabPage({ params }: { params: Promise<{ id: string }> }) {
   const { id } = await params;
-  const [project, engines] = await Promise.all([getProject(id).catch(() => null), getVoiceEngines()]);
+  const project = await getProject(id).catch(() => null);
   if (!project) notFound();
+  const engines = await getVoiceEngines(project);
 
   return (
     <main className="mx-auto max-w-[1500px] px-6 py-8 md:px-8">
@@ -41,15 +42,32 @@ export default async function VoiceLabPage({ params }: { params: Promise<{ id: s
         <Panel>
           <h2 className="font-serif text-3xl">Create voice profile</h2>
           <form action={`/api/projects/${project.id}/voice-profiles`} method="post" className="mt-5 grid gap-4">
-            <Field label="Display name"><Input name="displayName" placeholder="Mara — enrolled clone" required /></Field>
+            <Field label="Display name"><Input name="displayName" placeholder="Duck - Windows Zira" required /></Field>
             <Field label="Engine"><Select name="engineId" defaultValue="windows-system-speech">{engines.map((engine) => <option key={engine.id} value={engine.id}>{engine.displayName}</option>)}</Select></Field>
             <Field label="Mode"><Select name="mode" defaultValue="windows-system-speech">{MODES.map((mode) => <option key={mode}>{mode}</option>)}</Select></Field>
             <Field label="Windows voice name"><Input name="systemVoiceName" defaultValue={project.narrator.voice} /></Field>
-            <Field label="Enrolment samples" hint="Only confirmed cloning-source assets can be sent to the gateway."><Select name="referenceAssetIds" multiple>{project.referenceNarrationAssets.filter((asset) => asset.assetType === "cloning-source").map((asset) => <option key={asset.id} value={asset.id}>{asset.title}</option>)}</Select></Field>
-            <Field label="Permitted use"><Input name="permittedUse" placeholder="Audiobook synthesis" /></Field>
+            <Field label="Clone voice id" hint="Filled after gateway enrollment"><Input name="cloneVoiceId" placeholder="server-issued voice id" /></Field>
             <Field label="Default emotion"><Select name="defaultEmotion" defaultValue="neutral">{EMOTIONS.map((item) => <option key={item}>{item}</option>)}</Select></Field>
             <Field label="Consent status"><Select name="consentStatus" defaultValue="reference-only">{CONSENT.map((item) => <option key={item}>{item}</option>)}</Select></Field>
+            <Field label="Consent confirmed by"><Input name="consentConfirmedBy" placeholder="studio operator" /></Field>
+            <Field label="Consent evidence"><Input name="consentEvidenceReference" placeholder="studio://consent/profile" /></Field>
+            <Field label="Consent expiry (ISO)"><Input name="consentExpiresAt" placeholder="2027-08-26T00:00:00.000Z" /></Field>
+            <Field label="Linked cloning sources">
+              <div className="grid gap-2 rounded-2xl border border-[var(--line)] p-3">
+                {project.referenceNarrationAssets.length === 0 ? (
+                  <p className="text-sm text-[var(--text-soft)]">Upload cloning-source recordings first.</p>
+                ) : project.referenceNarrationAssets.map((asset) => (
+                  <label key={asset.id} className="flex items-center gap-2 text-sm text-[var(--text-soft)]">
+                    <input type="checkbox" name="referenceAssetIds" value={asset.id} />
+                    {asset.title} ({asset.assetType}/{asset.permissionStatus})
+                  </label>
+                ))}
+              </div>
+            </Field>
             <Field label="Accent/style notes"><Textarea name="accentNotes" rows={3} /></Field>
+            <p className="text-xs leading-6 text-[var(--text-dim)]">
+              Cloning engines require project consent, confirmed profile consent, and confirmed cloning-source recordings. Unsupported performance controls stay labeled and are not sent to the gateway.
+            </p>
             <Button type="submit">Save voice profile</Button>
           </form>
         </Panel>
@@ -59,11 +77,16 @@ export default async function VoiceLabPage({ params }: { params: Promise<{ id: s
           <div className="mt-5 grid gap-4">
             {project.voiceProfiles.map((profile) => (
               <div key={profile.id} className="rounded-2xl border border-[var(--line)] bg-[var(--panel-strong)] p-4">
-                <div className="flex flex-wrap gap-2"><Badge>{profile.mode === "windows-system-speech" ? "Basic Windows narration — not voice cloning" : "Local enrolled clone"}</Badge><Badge>v{profile.profileVersion}</Badge><Badge>{profile.enrollmentStatus}</Badge></div>
+                <div className="flex flex-wrap gap-2"><Badge>{profile.mode}</Badge><Badge>{profile.engineId}</Badge><Badge>{profile.consentStatus}</Badge></div>
                 <h3 className="mt-3 text-lg text-[var(--text-main)]">{profile.displayName}</h3>
-                <p className="mt-2 text-sm text-[var(--text-soft)]">Model: {profile.modelVersion || "Not enrolled"} · Allowed: {profile.permittedUse || "Not recorded"}</p>
-                {profile.mode === "cloned-local" && profile.enrollmentStatus !== "ready" && profile.enrollmentStatus !== "revoked" ? <form action={`/api/projects/${project.id}/voice-profiles/${profile.id}/enroll`} method="post" className="mt-4 grid gap-2"><Input name="subjectName" placeholder="Voice owner / performer" required /><Input name="confirmedBy" placeholder="Consent confirmed by" required /><Input name="evidenceReference" placeholder="Consent evidence reference" required /><Input name="expiresAt" type="datetime-local" /><Textarea name="notes" placeholder="Intended use and consent notes" rows={2} /><Button type="submit">Enroll this version</Button></form> : null}
-                {profile.mode === "cloned-local" && profile.enrollmentStatus === "ready" ? <form action={`/api/projects/${project.id}/voice-profiles/${profile.id}/revoke`} method="post" className="mt-4"><Button type="submit" tone="secondary">Revoke enrolled clone</Button></form> : null}
+                <p className="mt-2 text-sm text-[var(--text-soft)]">System voice: {profile.systemVoiceName || "None"} | Clone id: {profile.cloneVoiceId || "None"}</p>
+                <p className="text-sm text-[var(--text-soft)]">Linked sources: {profile.referenceAssetIds.length}</p>
+                {profile.engineId === "local-clone-placeholder" ? (
+                  <form action={`/api/projects/${project.id}/voice-profiles/enroll`} method="post" className="mt-3">
+                    <input type="hidden" name="voiceProfileId" value={profile.id} />
+                    <Button type="submit" className="h-10 px-4 text-sm">Enroll with local gateway</Button>
+                  </form>
+                ) : null}
               </div>
             ))}
           </div>
