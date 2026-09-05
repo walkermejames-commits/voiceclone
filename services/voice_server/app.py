@@ -20,7 +20,7 @@ from services.voice_server import API_VERSION, ENGINE_ID, ENGINE_REVISION, __ver
 from services.voice_server.audio import duration_within, parse_wav
 from services.voice_server.config import Settings
 from services.voice_server.consent import evaluate_consent
-from services.voice_server.engine import FakeToneEngine
+from services.voice_server.engine import CoquiXttsEngine
 from services.voice_server.errors import (
     CAPABILITY_UNSUPPORTED,
     ENGINE_UNAVAILABLE,
@@ -50,7 +50,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
     settings.prepare()
     store = Store(settings.data_root)
-    engine = FakeToneEngine(settings)
+    engine = CoquiXttsEngine(settings)
     engine.startup_check()
     runner = JobRunner(
         store=store,
@@ -74,7 +74,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app = FastAPI(
         title="ChipVoice Local Voice Gateway",
         version=API_VERSION,
-        description="Sprint 0 local voice gateway with a deterministic fake engine.",
+        description="Cross-platform consent-gated Coqui XTTS v2 reference-cloning gateway.",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
@@ -159,7 +159,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
 
     @app.get("/v1/health")
     def health() -> dict[str, Any]:
-        engine_ready = True
+        engine_ready = engine.engine_capabilities().ready
         queued = runner.queue_depth()
         running = runner.running_count()
         ready = engine_ready and queued < settings.max_queue

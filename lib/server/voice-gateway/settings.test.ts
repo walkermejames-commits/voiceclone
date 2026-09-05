@@ -16,10 +16,10 @@ test("environment values initialize defaults but saved project settings win late
   process.env.ENABLE_LOCAL_CLONING = "false";
   const resolved = resolveGatewaySettings({
     ...created,
-    localVoiceServerUrl: "http://127.0.0.1:8090",
+    localVoiceServerUrl: "http://127.0.0.1:8020",
     enableLocalCloning: true,
   });
-  assert.equal(resolved.gatewayUrl, "http://127.0.0.1:8090");
+  assert.equal(resolved.gatewayUrl, "http://127.0.0.1:8020");
   assert.equal(resolved.enableLocalCloning, true);
   assert.equal(resolved.source, "project");
 

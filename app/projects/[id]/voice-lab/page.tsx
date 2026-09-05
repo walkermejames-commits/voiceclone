@@ -66,7 +66,7 @@ export default async function VoiceLabPage({ params }: { params: Promise<{ id: s
             </Field>
             <Field label="Accent/style notes"><Textarea name="accentNotes" rows={3} /></Field>
             <p className="text-xs leading-6 text-[var(--text-dim)]">
-              Cloning engines require project consent, confirmed profile consent, and confirmed cloning-source recordings. Unsupported performance controls stay labeled and are not sent to the gateway.
+              XTTS v2 uses reference-based cloning, not model fine-tuning. Cloning requires project consent, confirmed profile consent, and confirmed cloning-source recordings. Unsupported controls stay labeled and are not sent to the gateway.
             </p>
             <Button type="submit">Save voice profile</Button>
           </form>

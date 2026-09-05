@@ -1,4 +1,4 @@
-# Pinned Sprint 0 gateway dependencies. No speech-model packages.
+# Gateway dependencies. Coqui downloads XTTS v2 on first real use.
 # pydantic 2.13+ is required for Python 3.14 wheels (pydantic-core 2.46).
 fastapi==0.141.1
 starlette==1.6.0
@@ -23,3 +23,4 @@ packaging==26.3
 pluggy==1.6.0
 pygments==2.21.0
 pyyaml==6.0.2
+TTS>=0.22,<0.23

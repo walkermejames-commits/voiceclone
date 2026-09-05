@@ -1,8 +1,30 @@
-# ChipVoice Voice Gateway (Sprint 0)
+# ChipVoice Voice Gateway
 
-Local FastAPI service that owns consented voice enrollment, asynchronous synthesis jobs, and WAV artifacts. This branch ships a **deterministic fake tone engine** so the `/v1` contract, storage, lifecycle, and failure behavior can be tested without downloading speech models.
+This is the one canonical local `/v1` gateway for ChipVoice Studio. It uses **Coqui XTTS v2** for real, local, zero-shot **reference voice cloning** from consented WAV recordings. It does not return fake tones or a success result when Coqui or its model is unavailable.
 
-This engine does **not** clone, imitate, or convert voices. It enrolls consented WAV samples, stores SHA-256 hashes, and returns a synthetic PCM tone. Real model adapters are out of scope here.
+Reference cloning is not training or fine-tuning: XTTS conditions inference on the supplied enrollment recordings and does not alter model weights. Full fine-tuning is not implemented in this stage and the UI must not call it training.
+
+## Windows PowerShell
+
+Install Python 3.10 or 3.11, Git, and FFmpeg (for example `winget install Gyan.FFmpeg`). From repository root run `powershell -ExecutionPolicy Bypass -File scripts/setup-voice-gateway.ps1`. Then start with:
+
+```powershell
+$env:VOICE_SERVER_PORT = '8020'
+$env:VOICE_SERVER_TOKEN = [guid]::NewGuid().ToString('N') # recommended, required off loopback
+services/voice_server/.venv/Scripts/python.exe -m services.voice_server
+```
+
+## Linux Mint / Ubuntu Bash
+
+Install Python 3.10 or 3.11. Run `bash scripts/setup-voice-gateway.sh`, then:
+
+```bash
+export VOICE_SERVER_PORT=8020
+export VOICE_SERVER_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(24))')"
+services/voice_server/.venv/bin/python -m services.voice_server
+```
+
+Use NVIDIA's platform-appropriate PyTorch/CUDA installation before installing `TTS` to enable GPU. The health endpoint reports `device: cuda` or `cpu`. CPU can prove the workflow but is slow; an NVIDIA GPU is strongly recommended for usable inference. Coqui downloads models to its normal user cache on first startup (set `TTS_HOME` to choose a model-storage directory).
 
 `services/xtts_server` remains an incompatible prototype and is not started by this service. See [MIGRATION.md](MIGRATION.md).
 

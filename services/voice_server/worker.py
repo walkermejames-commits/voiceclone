@@ -7,7 +7,7 @@ import time
 from typing import Any
 
 from services.voice_server.consent import evaluate_consent
-from services.voice_server.engine import FakeToneEngine
+from services.voice_server.engine import CoquiXttsEngine
 from services.voice_server.errors import ENGINE_UNAVAILABLE, RETRYABLE_BY_CODE, VOICE_NOT_FOUND, GatewayError
 from services.voice_server.persistence import Store, utc_stamp, utcnow
 from services.voice_server.schemas import ConsentRecord, EngineIdentity, SynthesisRequest
@@ -19,7 +19,7 @@ class JobRunner:
     def __init__(
         self,
         store: Store,
-        engine: FakeToneEngine,
+        engine: CoquiXttsEngine,
         max_queue: int,
         max_concurrency: int,
         timeout_seconds: float,
@@ -114,7 +114,7 @@ class JobRunner:
         job["progress"] = {
             "phase": "synthesizing",
             "percent": 10,
-            "message": "Generating fake audio.",
+            "message": "Generating reference-cloned audio with XTTS v2.",
         }
         job = self._store.commit_job_if(job_id, {"queued"}, job)
         if job.get("state") != "running":
@@ -140,7 +140,10 @@ class JobRunner:
             evaluate_consent(consent, "local-synthesis")
 
             infer_started = time.perf_counter()
-            output = self._engine.synthesize(request)
+            output = self._engine.synthesize(
+                request,
+                sorted((self._store.voices_dir / request.voiceId / "samples").glob("*.wav")),
+            )
             execution_ms = max(0, int((time.perf_counter() - infer_started) * 1000))
             if time.monotonic() > deadline:
                 raise GatewayError(ENGINE_UNAVAILABLE, "The synthesis job timed out.")

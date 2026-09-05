@@ -125,7 +125,7 @@ class Settings:
     def validate_startup(self) -> None:
         if self.engine_id != ENGINE_ID:
             raise SystemExit(
-                f"Unknown engine {self.engine_id!r}. Sprint 0 supports only {ENGINE_ID!r}."
+                f"Unknown engine {self.engine_id!r}. This gateway supports only {ENGINE_ID!r}."
             )
         if not self.loopback and not self.token:
             raise SystemExit(

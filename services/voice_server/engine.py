@@ -1,21 +1,13 @@
 from __future__ import annotations
-
+"""Optional real Coqui XTTS-v2 reference-cloning adapter; never emits fake audio."""
 from dataclasses import dataclass
-
-from services.voice_server import ENGINE_DISPLAY_NAME, ENGINE_ID, ENGINE_REVISION
-from services.voice_server.audio import WavInfo, synthesize_tone
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from services.voice_server import API_VERSION, ENGINE_DISPLAY_NAME, ENGINE_ID, ENGINE_REVISION
+from services.voice_server.audio import WavInfo, parse_wav
 from services.voice_server.config import Settings
-from services.voice_server.errors import CAPABILITY_UNSUPPORTED, GatewayError
-from services.voice_server.schemas import (
-    AppliedControls,
-    CapabilitiesResponse,
-    EngineCapabilities,
-    RequestedControls,
-    SynthesisRequest,
-    fake_capabilities_response,
-    fake_engine_capabilities,
-)
-
+from services.voice_server.errors import CAPABILITY_UNSUPPORTED, ENGINE_UNAVAILABLE, GatewayError
+from services.voice_server.schemas import AppliedControls, CapabilitiesResponse, EngineCapabilities, FeatureMatrix, FeatureSupport, RequestedControls, SynthesisRequest
 
 @dataclass(frozen=True)
 class EngineOutput:
@@ -24,65 +16,35 @@ class EngineOutput:
     device: str
     applied: AppliedControls
 
-
-class FakeToneEngine:
-    id = ENGINE_ID
-    kind = "fake"
-    revision = ENGINE_REVISION
-    device = "cpu"
-    display_name = ENGINE_DISPLAY_NAME
-
+class CoquiXttsEngine:
+    id, kind, revision, display_name = ENGINE_ID, "reference-cloning", ENGINE_REVISION, ENGINE_DISPLAY_NAME
     def __init__(self, settings: Settings) -> None:
-        self._settings = settings
-
+        self._tts = None; self._error = None; self.device = "unavailable"
     def startup_check(self) -> None:
-        probe = synthesize_tone("startup", seed=0, sample_rate=24000, max_duration_ms=400)
-        if probe.channels != 1 or probe.sample_width != 2:
-            raise RuntimeError("Fake engine failed its WAV self-check.")
-
-    def capabilities(self) -> CapabilitiesResponse:
-        return fake_capabilities_response(ready=True)
-
+        try:
+            import torch
+            from TTS.api import TTS
+            self.device = "cuda" if torch.cuda.is_available() else "cpu"
+            self._tts = TTS(self.revision, progress_bar=False).to(self.device)
+        except Exception as exc: self._error = str(exc)
     def engine_capabilities(self) -> EngineCapabilities:
-        return fake_engine_capabilities(ready=True)
-
-    def synthesize(self, request: SynthesisRequest) -> EngineOutput:
-        if request.language != "en":
-            raise GatewayError(CAPABILITY_UNSUPPORTED, "The fake engine only accepts the language tag 'en'.")
-        if request.mode != "directed-tts":
-            raise GatewayError(CAPABILITY_UNSUPPORTED, "Performance-transfer mode is not supported.")
-        applied = classify_controls(request.controls)
-        wav = synthesize_tone(
-            request.text,
-            seed=request.seed,
-            sample_rate=request.output.sampleRateHz,
-            max_duration_ms=self._settings.max_output_ms,
-            channels=request.output.channels,
-            bit_depth=request.output.bitDepth,
-        )
-        return EngineOutput(wav=wav, revision=self.revision, device=self.device, applied=applied)
-
-
-def classify_controls(controls: RequestedControls) -> AppliedControls:
-    ignored: dict[str, object] = {
-        "emotion": controls.emotion,
-        "pace": controls.pace,
-        "pitch": controls.pitch,
-        "energy": controls.energy,
-    }
-    extras: list[str] = []
-    if controls.stylePrompt and controls.stylePrompt.strip():
-        extras.append("stylePrompt")
-    if controls.pauses:
-        extras.append("pauses")
-    if controls.emphasis:
-        extras.append("emphasis")
-    if controls.pronunciation:
-        extras.append("pronunciation")
-    if extras:
-        raise GatewayError(
-            CAPABILITY_UNSUPPORTED,
-            "The fake engine does not support one or more requested controls.",
-            details={"unsupported": extras},
-        )
-    return AppliedControls(accepted={}, approximated={}, ignored=ignored, rejected={})
+        ready = self._tts is not None
+        support = lambda status, notes: FeatureSupport(status=status, notes=notes)
+        return EngineCapabilities(engineId=self.id, displayName=self.display_name, revision=self.revision, ready=ready, capabilities=FeatureMatrix(
+            cloning=support("supported" if ready else "planned", "XTTS v2 zero-shot reference cloning; it is not model fine-tuning."),
+            emotion=support("unsupported", "Not exposed."), pace=support("unsupported", "Not exposed."), pitch=support("unsupported", "Not exposed."), energy=support("unsupported", "Not exposed."), stylePrompt=support("unsupported", "Not exposed."), guidePerformance=support("planned", "Fine-tuning is a separate future job."), languages=["en"], streaming=support("unsupported", "Completed WAV jobs only."), diarization=support("unsupported", "Not synthesis.")))
+    def capabilities(self) -> CapabilitiesResponse: return CapabilitiesResponse(apiVersion=API_VERSION, engines=[self.engine_capabilities()])
+    def synthesize(self, request: SynthesisRequest, reference_wavs: list[Path]) -> EngineOutput:
+        if self._tts is None: raise GatewayError(ENGINE_UNAVAILABLE, "Coqui XTTS v2 is not ready. Install dependencies/model first. " + (self._error or ""))
+        if request.language.split("-")[0] != "en": raise GatewayError(CAPABILITY_UNSUPPORTED, "This first XTTS stage exposes English only.")
+        if not reference_wavs: raise GatewayError("CONSENT_REQUIRED", "An enrolled consented WAV reference is required.")
+        unsupported = [k for k,v in {"stylePrompt":request.controls.stylePrompt,"pauses":request.controls.pauses,"emphasis":request.controls.emphasis,"pronunciation":request.controls.pronunciation}.items() if v]
+        if unsupported: raise GatewayError(CAPABILITY_UNSUPPORTED, "XTTS controls are not implemented.", details={"unsupported":unsupported})
+        with NamedTemporaryFile(suffix=".wav", delete=False) as f: output = Path(f.name)
+        try:
+            self._tts.tts_to_file(text=request.text, speaker_wav=[str(p) for p in reference_wavs], language="en", file_path=str(output))
+            wav = parse_wav(output.read_bytes())
+        except GatewayError: raise
+        except Exception as exc: raise GatewayError(ENGINE_UNAVAILABLE, f"XTTS synthesis failed: {exc}") from exc
+        finally: output.unlink(missing_ok=True)
+        return EngineOutput(wav, self.revision, self.device, AppliedControls(accepted={}, approximated={}, ignored={"emotion":request.controls.emotion,"pace":request.controls.pace,"pitch":request.controls.pitch,"energy":request.controls.energy}, rejected={}))

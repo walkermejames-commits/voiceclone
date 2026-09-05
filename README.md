@@ -135,8 +135,7 @@ Then generate sentence audio, generate a chapter preview, and export audio.
 
 ## What Is Planned Later
 
-- real voice cloning
-- optional local XTTS integration
+- full model fine-tuning/training (separate from reference cloning)
 - optional cloud/provider render backends
 - waveform or timeline editing
 - background job orchestration
@@ -145,9 +144,7 @@ Then generate sentence audio, generate a chapter preview, and export audio.
 
 ## Voice Cloning Status
 
-Despite the repository name, ChipVoice Studio V1 does not clone voices by default. V1's working audio backend is narration production using voices already installed on Windows.
-
-The app now includes a consent-gated Voice Lab and a disabled local clone engine adapter. That adapter is only a client for a separate local server; it does not download models, train voices, or generate cloned audio by itself.
+ChipVoice can use the cross-platform local Coqui XTTS v2 gateway when it is installed and enabled. This is **reference-based voice cloning**, not training or fine-tuning: the model conditions output on consented WAV recordings and its weights are not changed. The gateway truthfully stays unavailable when its real model is absent.
 
 Future work may add optional local voice cloning or voice conversion, but it must be explicit, consent-based, and clearly separated from the current Windows narrator workflow. Never clone, imitate, or publish a real person's voice without their permission.
 
@@ -178,7 +175,7 @@ Server-only token (never stored in project JSON or sent to the browser):
 
 ```env
 VOICE_ENGINE_DEFAULT=windows-system-speech
-LOCAL_VOICE_SERVER_URL=http://127.0.0.1:8090
+LOCAL_VOICE_SERVER_URL=http://127.0.0.1:8020
 ENABLE_LOCAL_CLONING=true
 ENABLE_EXPERIMENTAL_VOICE_CONVERSION=false
 VOICE_OUTPUT_FORMAT=wav

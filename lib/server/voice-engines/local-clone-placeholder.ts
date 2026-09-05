@@ -131,12 +131,12 @@ async function probe(context?: VoiceEngineContext) {
 
 export const localClonePlaceholderEngine: VoiceEngine = {
   id: "local-clone-placeholder",
-  displayName: "Local clone engine",
+  displayName: "Local XTTS v2 reference-cloning engine",
   mode: "cloned-local",
   ...booleansFromCapabilities(STATIC_CLONE_CAPABILITIES),
   capabilities: STATIC_CLONE_CAPABILITIES,
   notes:
-    "Typed client for the versioned local /v1 voice gateway. Capabilities come from the gateway when it is reachable. Unsupported controls are not sent. This adapter does not download models.",
+    "Coqui XTTS v2 reference-cloning gateway. It is not fine-tuning. The gateway reports unavailable until its real model is installed and ready; no substitute audio is generated.",
   async isAvailable(context) {
     const result = await probe(context);
     return {

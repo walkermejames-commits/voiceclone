@@ -40,5 +40,5 @@ export function validateGatewayUrl(raw: string): string {
 }
 
 export function defaultGatewayUrl() {
-  return process.env.LOCAL_VOICE_SERVER_URL?.trim() || "http://127.0.0.1:8090";
+  return process.env.LOCAL_VOICE_SERVER_URL?.trim() || "http://127.0.0.1:8020";
 }

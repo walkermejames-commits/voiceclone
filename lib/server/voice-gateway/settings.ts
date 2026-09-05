@@ -26,7 +26,7 @@ export function environmentVoiceEngineSettings(): VoiceEngineSettings {
   try {
     gatewayUrl = validateGatewayUrl(gatewayUrl);
   } catch {
-    gatewayUrl = "http://127.0.0.1:8090";
+    gatewayUrl = "http://127.0.0.1:8020";
   }
 
   return {
