@@ -7,10 +7,18 @@ const requiredFiles = [
   "app/page.tsx",
   "app/projects/new/page.tsx",
   "app/projects/[id]/page.tsx",
+  "app/projects/[id]/cast/page.tsx",
+  "app/projects/[id]/voice-lab/page.tsx",
+  "app/projects/[id]/scenes/page.tsx",
+  "app/projects/[id]/sfx/page.tsx",
+  "app/projects/[id]/settings/page.tsx",
   "app/health/page.tsx",
   "lib/server/projects.ts",
   "lib/server/narrator.ts",
   "lib/server/storage.ts",
+  "lib/server/voice-engines/registry.ts",
+  "lib/server/voice-engines/windows-system-speech.ts",
+  "lib/server/voice-engines/local-clone-placeholder.ts",
   "package.json",
   "README.md",
 ];
@@ -33,6 +41,7 @@ async function main() {
   }
 
   await mkdir(path.join(root, "data", "projects"), { recursive: true });
+  await mkdir(path.join(root, "data", "sfx"), { recursive: true });
 
   console.log("ChipVoice doctor passed");
   console.log(`Platform: ${process.platform}`);
@@ -40,6 +49,7 @@ async function main() {
   console.log("Required app files: OK");
   console.log("Required package scripts: OK");
   console.log("Data directory: OK");
+  console.log(`Local cloning enabled: ${process.env.ENABLE_LOCAL_CLONING === "true" ? "yes" : "no"}`);
 }
 
 main().catch((error) => {

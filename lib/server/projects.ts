@@ -14,6 +14,7 @@ import {
 } from "@/lib/server/performance-script";
 import { dictionaryToLines, parseDictionaryInput, parseManuscriptToChapters } from "@/lib/server/parser";
 import { NarratorError, getNarratorStatus, listInstalledVoices, synthesizeToWav } from "@/lib/server/narrator";
+import { getVoiceEngine, getVoiceEngineSummaries } from "@/lib/server/voice-engines/registry";
 import {
   annotatedScriptFile,
   ensureProjectScaffold,
@@ -29,7 +30,9 @@ import {
 } from "@/lib/server/storage";
 import type {
   AnnotatedScript,
+  AudioScene,
   ChapterItem,
+  CharacterProfile,
   ProjectRecord,
   ProjectSummary,
   ReferenceNarrationAnalysis,
@@ -38,6 +41,8 @@ import type {
   RecordingTake,
   RecordingWorkspace,
   SentenceItem,
+  SfxAsset,
+  VoiceProfile,
 } from "@/lib/shared/types";
 
 function nowIso() {
@@ -60,13 +65,249 @@ function createReferenceAnalysis(): ReferenceNarrationAnalysis {
 
 type StoredProjectRecord = Omit<ProjectRecord, "annotatedScript" | "recordingWorkspace">;
 
+const CHARACTER_COLOURS = ["#f4b860", "#7dd3fc", "#c084fc", "#86efac", "#fca5a5", "#fde68a"];
+
+function normaliseSentence(sentence: Partial<SentenceItem>, index: number): SentenceItem {
+  const pauseMs = sentence.pauseMs ?? sentence.pauseAfterMs ?? 380;
+  return {
+    id: sentence.id ?? randomUUID(),
+    index: sentence.index ?? index,
+    text: sentence.text ?? "",
+    originalText: sentence.originalText ?? sentence.text ?? "",
+    pace: sentence.pace ?? 1,
+    pauseMs,
+    deliveryPreset: sentence.deliveryPreset ?? "neutral",
+    pronunciationOverrides: sentence.pronunciationOverrides ?? {},
+    sfxTag: sentence.sfxTag ?? null,
+    speakerCharacterId: sentence.speakerCharacterId ?? null,
+    speakerName: sentence.speakerName ?? null,
+    emotion: sentence.emotion ?? "neutral",
+    performancePace: sentence.performancePace ?? "normal",
+    pitch: sentence.pitch ?? "normal",
+    energy: sentence.energy ?? "normal",
+    pauseBeforeMs: sentence.pauseBeforeMs ?? 0,
+    pauseAfterMs: sentence.pauseAfterMs ?? pauseMs,
+    emphasisWords: sentence.emphasisWords ?? [],
+    stageDirections: sentence.stageDirections ?? "",
+    ambienceTags: sentence.ambienceTags ?? [],
+    generationStatus: sentence.generationStatus ?? (sentence.audioPath ? "generated" : "idle"),
+    voiceEngineUsed: sentence.voiceEngineUsed ?? (sentence.audioPath ? "windows-system-speech" : null),
+    generatedAt: sentence.generatedAt ?? null,
+    audioPath: sentence.audioPath ?? null,
+  };
+}
+
+function normaliseChapters(chapters: Partial<ChapterItem>[] | undefined): ChapterItem[] {
+  const source = chapters?.length ? chapters : [{ title: "Chapter 1", sentences: [] }];
+  return source.map((chapter, chapterIndex) => ({
+    id: chapter.id ?? randomUUID(),
+    index: chapter.index ?? chapterIndex,
+    title: chapter.title ?? `Chapter ${chapterIndex + 1}`,
+    previewAudioPath: chapter.previewAudioPath ?? null,
+    sentences: (chapter.sentences?.length ? chapter.sentences : [{}]).map((sentence, sentenceIndex) =>
+      normaliseSentence(sentence, sentenceIndex),
+    ),
+  }));
+}
+
+function createNarratorCharacter(project: ProjectRecord, createdAt = nowIso()): CharacterProfile {
+  return {
+    id: "character-narrator",
+    name: "Narrator",
+    shortName: "Narrator",
+    role: "narrator",
+    description: "Default narration voice for prose and unassigned lines.",
+    personalityNotes: "",
+    performanceNotes: "",
+    defaultEmotion: "neutral",
+    defaultPace: "normal",
+    defaultPitch: "normal",
+    defaultEnergy: "normal",
+    defaultAccent: "",
+    defaultVoiceMode: "windows-system-speech",
+    assignedVoiceId: "voice-windows-narrator",
+    referenceVoiceAssetIds: [],
+    colourTag: CHARACTER_COLOURS[0],
+    isArchived: false,
+    createdAt,
+    updatedAt: createdAt,
+  };
+}
+
+function createWindowsVoiceProfile(project: ProjectRecord, createdAt = nowIso()): VoiceProfile {
+  return {
+    id: "voice-windows-narrator",
+    displayName: project.narrator.name || "Windows narrator",
+    engineId: "windows-system-speech",
+    mode: "windows-system-speech",
+    systemVoiceName: project.narrator.voice,
+    cloneVoiceId: null,
+    linkedCharacterIds: ["character-narrator"],
+    referenceAssetIds: [],
+    defaultEmotion: "neutral",
+    defaultPace: "normal",
+    defaultPitch: "normal",
+    defaultEnergy: "normal",
+    accentNotes: "",
+    pronunciationDictionary: project.narrator.pronunciationDictionary,
+    consentStatus: "reference-only",
+    createdAt,
+    updatedAt: createdAt,
+  };
+}
+
+function defaultVoiceEngineSettings() {
+  return {
+    defaultEngineId: process.env.VOICE_ENGINE_DEFAULT || "windows-system-speech",
+    localVoiceServerUrl: process.env.LOCAL_VOICE_SERVER_URL || "http://localhost:7860",
+    enableLocalCloning: process.env.ENABLE_LOCAL_CLONING === "true",
+    enableExperimentalVoiceConversion: process.env.ENABLE_EXPERIMENTAL_VOICE_CONVERSION === "true",
+    outputFormat: "wav" as const,
+  };
+}
+
+function defaultSfxLibrary(): SfxAsset[] {
+  return [
+    "rain",
+    "door",
+    "footsteps",
+    "thunder",
+    "crowd",
+    "fire",
+    "glass",
+    "paper",
+  ].map((tag) => ({
+    id: `sfx-${tag}`,
+    name: tag.replace(/-/g, " "),
+    tag,
+    category: ["rain", "thunder"].includes(tag) ? "ambience" : "effect",
+    source: "generated-placeholder",
+    filePath: null,
+    durationSeconds: null,
+    volume: 1,
+    notes: "Generated placeholder, not a copyrighted sound effect.",
+  }));
+}
+
+function normaliseCharacters(project: ProjectRecord): CharacterProfile[] {
+  const base = createNarratorCharacter(project, project.createdAt);
+  const characters = Array.isArray(project.characters) ? project.characters : [];
+  const normalised = characters.map((character, index) => ({
+    ...base,
+    ...character,
+    id: character.id ?? randomUUID(),
+    name: character.name?.trim() || `Character ${index + 1}`,
+    shortName: character.shortName?.trim() || character.name?.trim() || `C${index + 1}`,
+    role: character.role ?? "protagonist",
+    assignedVoiceId: character.assignedVoiceId ?? null,
+    referenceVoiceAssetIds: character.referenceVoiceAssetIds ?? [],
+    colourTag: character.colourTag ?? CHARACTER_COLOURS[index % CHARACTER_COLOURS.length],
+    isArchived: character.isArchived ?? false,
+    createdAt: character.createdAt ?? project.createdAt,
+    updatedAt: character.updatedAt ?? project.updatedAt,
+  }));
+  return normalised.some((character) => character.role === "narrator")
+    ? normalised
+    : [base, ...normalised];
+}
+
+function normaliseVoiceProfiles(project: ProjectRecord, characters: CharacterProfile[]): VoiceProfile[] {
+  const base = createWindowsVoiceProfile(project, project.createdAt);
+  const profiles = Array.isArray(project.voiceProfiles) ? project.voiceProfiles : [];
+  const normalised = profiles.map((profile, index) => ({
+    ...base,
+    ...profile,
+    id: profile.id ?? randomUUID(),
+    displayName: profile.displayName?.trim() || `Voice profile ${index + 1}`,
+    engineId: profile.engineId ?? "windows-system-speech",
+    mode: profile.mode ?? "windows-system-speech",
+    linkedCharacterIds: profile.linkedCharacterIds ?? [],
+    referenceAssetIds: profile.referenceAssetIds ?? [],
+    defaultEmotion: profile.defaultEmotion ?? "neutral",
+    defaultPace: profile.defaultPace ?? "normal",
+    defaultPitch: profile.defaultPitch ?? "normal",
+    defaultEnergy: profile.defaultEnergy ?? "normal",
+    pronunciationDictionary: profile.pronunciationDictionary ?? {},
+    consentStatus: profile.consentStatus ?? "unknown",
+    createdAt: profile.createdAt ?? project.createdAt,
+    updatedAt: profile.updatedAt ?? project.updatedAt,
+  }));
+  const withBase = normalised.some((profile) => profile.id === base.id) ? normalised : [base, ...normalised];
+  return withBase.map((profile) => ({
+    ...profile,
+    linkedCharacterIds:
+      profile.linkedCharacterIds.length > 0
+        ? profile.linkedCharacterIds
+        : characters.filter((character) => character.assignedVoiceId === profile.id).map((character) => character.id),
+  }));
+}
+
+function sceneLinesFromChapter(chapter: ChapterItem): AudioScene["orderedLines"] {
+  return chapter.sentences.map((sentence) => ({
+    id: `scene-line-${sentence.id}`,
+    chapterId: chapter.id,
+    sentenceId: sentence.id,
+    order: sentence.index,
+    speakerCharacterId: sentence.speakerCharacterId,
+    speakerName: sentence.speakerName,
+    text: sentence.text,
+    emotion: sentence.emotion,
+    pace: sentence.performancePace,
+    pitch: sentence.pitch,
+    energy: sentence.energy,
+    pauseBeforeMs: sentence.pauseBeforeMs,
+    pauseAfterMs: sentence.pauseAfterMs,
+    sfxTags: sentence.sfxTag ? [sentence.sfxTag] : [],
+    ambienceTags: sentence.ambienceTags,
+    directionNotes: sentence.stageDirections,
+    audioPath: sentence.audioPath,
+    generationStatus: sentence.generationStatus,
+  }));
+}
+
+function normaliseScenes(project: ProjectRecord): AudioScene[] {
+  if (Array.isArray(project.audioScenes) && project.audioScenes.length > 0) {
+    return project.audioScenes.map((scene) => ({
+      ...scene,
+      orderedLines: scene.orderedLines ?? [],
+      previewAudioPath: scene.previewAudioPath ?? null,
+      createdAt: scene.createdAt ?? project.createdAt,
+      updatedAt: scene.updatedAt ?? project.updatedAt,
+    }));
+  }
+  return project.chapters.map((chapter) => ({
+    id: `scene-${chapter.id}`,
+    title: chapter.title,
+    chapterId: chapter.id,
+    orderedLines: sceneLinesFromChapter(chapter),
+    previewAudioPath: chapter.previewAudioPath,
+    createdAt: project.createdAt,
+    updatedAt: project.updatedAt,
+  }));
+}
+
 function normaliseAnnotatedScript(projectId: string, annotatedScript?: Partial<AnnotatedScript> | null): AnnotatedScript {
   const base = createEmptyAnnotatedScript(projectId);
   return {
     ...base,
     ...annotatedScript,
     speakerProfiles: annotatedScript?.speakerProfiles ?? base.speakerProfiles,
-    lines: annotatedScript?.lines ?? base.lines,
+    lines: (annotatedScript?.lines ?? base.lines).map((line) => ({
+      ...line,
+      speakerCharacterId: line.speakerCharacterId ?? null,
+      speakerName: line.speakerName ?? null,
+      emotion: line.emotion ?? "neutral",
+      pace: line.pace ?? "normal",
+      pitch: line.pitch ?? "normal",
+      energy: line.energy ?? "normal",
+      pauseBeforeMs: line.pauseBeforeMs ?? 0,
+      pauseAfterMs: line.pauseAfterMs ?? 380,
+      sfxTags: line.sfxTags ?? [],
+      ambienceTags: line.ambienceTags ?? [],
+      directionNotes: line.directionNotes ?? "",
+      audioPath: line.audioPath ?? null,
+      generationStatus: line.generationStatus ?? "idle",
+    })),
   };
 }
 
@@ -86,7 +327,9 @@ function normaliseReferenceAssetType(value: string): ReferenceNarrationAssetType
     value === "pronunciation-reference" ||
     value === "pacing-reference" ||
     value === "demo-narration" ||
-    value === "archival-audio"
+    value === "archival-audio" ||
+    value === "reference-only" ||
+    value === "cloning-source"
   ) {
     return value;
   }
@@ -111,6 +354,12 @@ function normaliseReferenceAsset(
     bitrateKbps: asset.bitrateKbps ?? null,
     notes: asset.notes ?? "",
     assetType: normaliseReferenceAssetType(asset.assetType ?? "style-reference"),
+    voiceSource: asset.voiceSource ?? "",
+    permissionStatus: asset.permissionStatus ?? "unknown",
+    permissionNotes: asset.permissionNotes ?? "",
+    intendedUse: asset.intendedUse ?? "",
+    assignedCharacterId: asset.assignedCharacterId ?? null,
+    qualityFlags: asset.qualityFlags ?? [],
     uploadedAt: asset.uploadedAt ?? nowIso(),
     analysis: {
       ...createReferenceAnalysis(),
@@ -125,6 +374,7 @@ function normaliseReferenceAsset(
 }
 
 function normaliseProject(project: ProjectRecord): ProjectRecord {
+  const chapters = normaliseChapters(project.chapters);
   const referenceNarrationAssets = Array.isArray(project.referenceNarrationAssets)
     ? project.referenceNarrationAssets.map((asset) => normaliseReferenceAsset(project.id, asset))
     : [];
@@ -134,12 +384,27 @@ function normaliseProject(project: ProjectRecord): ProjectRecord {
       ? project.primaryReferenceAssetId
       : referenceNarrationAssets[0]?.id ?? null;
 
-  return {
+  const baseProject = {
     ...project,
+    chapters,
     referenceNarrationAssets,
     primaryReferenceAssetId,
+    consentConfirmedForVoiceReferences: project.consentConfirmedForVoiceReferences ?? false,
     annotatedScript: normaliseAnnotatedScript(project.id, project.annotatedScript),
     recordingWorkspace: normaliseRecordingWorkspace(project.recordingWorkspace),
+    voiceEngineSettings: {
+      ...defaultVoiceEngineSettings(),
+      ...project.voiceEngineSettings,
+    },
+    sfxLibrary: Array.isArray(project.sfxLibrary) && project.sfxLibrary.length > 0 ? project.sfxLibrary : defaultSfxLibrary(),
+  };
+  const characters = normaliseCharacters(baseProject);
+  const voiceProfiles = normaliseVoiceProfiles(baseProject, characters);
+  return {
+    ...baseProject,
+    characters,
+    voiceProfiles,
+    audioScenes: normaliseScenes({ ...baseProject, characters, voiceProfiles }),
   };
 }
 
@@ -247,6 +512,10 @@ export async function getVoices() {
 
 export { getNarratorStatus };
 
+export async function getVoiceEngines() {
+  return getVoiceEngineSummaries();
+}
+
 export async function listProjects() {
   const ids = await listProjectIds();
   const projects = await Promise.all(
@@ -313,6 +582,20 @@ export async function createProject(input: {
             deliveryPreset: "neutral",
             pronunciationOverrides: {},
             sfxTag: null,
+            speakerCharacterId: "character-narrator",
+            speakerName: "Narrator",
+            emotion: "neutral",
+            performancePace: "normal",
+            pitch: "normal",
+            energy: "normal",
+            pauseBeforeMs: 0,
+            pauseAfterMs: 380,
+            emphasisWords: [],
+            stageDirections: "",
+            ambienceTags: [],
+            generationStatus: "idle",
+            voiceEngineUsed: null,
+            generatedAt: null,
             audioPath: null,
           },
         ],
@@ -320,6 +603,12 @@ export async function createProject(input: {
     ],
     referenceNarrationAssets: [],
     primaryReferenceAssetId: null,
+    consentConfirmedForVoiceReferences: false,
+    characters: [],
+    voiceProfiles: [],
+    audioScenes: [],
+    sfxLibrary: defaultSfxLibrary(),
+    voiceEngineSettings: defaultVoiceEngineSettings(),
     annotatedScript: createEmptyAnnotatedScript(id),
     recordingWorkspace: createEmptyRecordingWorkspace(),
     generationStatus: {
@@ -349,6 +638,163 @@ function clearAudio(project: ProjectRecord) {
 
   project.exportStatus.lastBundleExportAt = null;
   project.exportStatus.lastChapterExportAt = null;
+}
+
+function upsertCharacterForSpeaker(project: ProjectRecord, speakerName: string | null) {
+  const name = speakerName?.trim();
+  if (!name) {
+    return project.characters.find((character) => character.role === "narrator")?.id ?? null;
+  }
+  const existing = project.characters.find(
+    (character) => character.name.toLowerCase() === name.toLowerCase() || character.shortName.toLowerCase() === name.toLowerCase(),
+  );
+  if (existing) {
+    return existing.id;
+  }
+  const timestamp = nowIso();
+  const character: CharacterProfile = {
+    id: randomUUID(),
+    name,
+    shortName: name,
+    role: "protagonist",
+    description: "",
+    personalityNotes: "",
+    performanceNotes: "",
+    defaultEmotion: "neutral",
+    defaultPace: "normal",
+    defaultPitch: "normal",
+    defaultEnergy: "normal",
+    defaultAccent: "",
+    defaultVoiceMode: "windows-system-speech",
+    assignedVoiceId: "voice-windows-narrator",
+    referenceVoiceAssetIds: [],
+    colourTag: CHARACTER_COLOURS[project.characters.length % CHARACTER_COLOURS.length],
+    isArchived: false,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  };
+  project.characters.push(character);
+  return character.id;
+}
+
+function syncSpeakerAssignments(project: ProjectRecord) {
+  for (const chapter of project.chapters) {
+    for (const sentence of chapter.sentences) {
+      sentence.speakerCharacterId = sentence.speakerCharacterId ?? upsertCharacterForSpeaker(project, sentence.speakerName);
+    }
+  }
+}
+
+function rebuildScenes(project: ProjectRecord) {
+  project.audioScenes = project.chapters.map((chapter) => ({
+    id: project.audioScenes.find((scene) => scene.chapterId === chapter.id)?.id ?? `scene-${chapter.id}`,
+    title: chapter.title,
+    chapterId: chapter.id,
+    orderedLines: sceneLinesFromChapter(chapter),
+    previewAudioPath: chapter.previewAudioPath,
+    createdAt: project.createdAt,
+    updatedAt: nowIso(),
+  }));
+}
+
+export async function updateConsent(projectId: string, confirmed: boolean) {
+  const project = await getProject(projectId);
+  project.consentConfirmedForVoiceReferences = confirmed;
+  await saveProject(project);
+  return project;
+}
+
+export async function saveCharacter(
+  projectId: string,
+  payload: Partial<CharacterProfile> & { action?: string },
+) {
+  const project = await getProject(projectId);
+  const timestamp = nowIso();
+  if (payload.action === "archive" && payload.id) {
+    const character = project.characters.find((item) => item.id === payload.id);
+    if (!character) throw new Error("Character not found.");
+    character.isArchived = true;
+    character.updatedAt = timestamp;
+    await saveProject(project);
+    return project;
+  }
+
+  const existing = payload.id ? project.characters.find((item) => item.id === payload.id) : null;
+  const character: CharacterProfile = {
+    ...(existing ?? createNarratorCharacter(project, timestamp)),
+    id: existing?.id ?? randomUUID(),
+    name: payload.name?.trim() || existing?.name || "New character",
+    shortName: payload.shortName?.trim() || payload.name?.trim() || existing?.shortName || "Character",
+    role: payload.role ?? existing?.role ?? "protagonist",
+    description: payload.description ?? existing?.description ?? "",
+    personalityNotes: payload.personalityNotes ?? existing?.personalityNotes ?? "",
+    performanceNotes: payload.performanceNotes ?? existing?.performanceNotes ?? "",
+    defaultEmotion: payload.defaultEmotion ?? existing?.defaultEmotion ?? "neutral",
+    defaultPace: payload.defaultPace ?? existing?.defaultPace ?? "normal",
+    defaultPitch: payload.defaultPitch ?? existing?.defaultPitch ?? "normal",
+    defaultEnergy: payload.defaultEnergy ?? existing?.defaultEnergy ?? "normal",
+    defaultAccent: payload.defaultAccent ?? existing?.defaultAccent ?? "",
+    defaultVoiceMode: payload.defaultVoiceMode ?? existing?.defaultVoiceMode ?? "windows-system-speech",
+    assignedVoiceId: payload.assignedVoiceId ?? existing?.assignedVoiceId ?? "voice-windows-narrator",
+    referenceVoiceAssetIds: payload.referenceVoiceAssetIds ?? existing?.referenceVoiceAssetIds ?? [],
+    colourTag: payload.colourTag ?? existing?.colourTag ?? CHARACTER_COLOURS[project.characters.length % CHARACTER_COLOURS.length],
+    isArchived: payload.isArchived ?? existing?.isArchived ?? false,
+    createdAt: existing?.createdAt ?? timestamp,
+    updatedAt: timestamp,
+  };
+
+  if (character.role === "narrator") {
+    project.characters = project.characters.map((item) => ({ ...item, role: item.id === character.id ? "narrator" : item.role === "narrator" ? "protagonist" : item.role }));
+  }
+  if (existing) {
+    project.characters = project.characters.map((item) => (item.id === character.id ? character : item));
+  } else {
+    project.characters.push(character);
+  }
+  await saveProject(project);
+  return project;
+}
+
+export async function saveVoiceProfile(projectId: string, payload: Partial<VoiceProfile>) {
+  const project = await getProject(projectId);
+  const timestamp = nowIso();
+  const existing = payload.id ? project.voiceProfiles.find((item) => item.id === payload.id) : null;
+  const profile: VoiceProfile = {
+    ...(existing ?? createWindowsVoiceProfile(project, timestamp)),
+    id: existing?.id ?? randomUUID(),
+    displayName: payload.displayName?.trim() || existing?.displayName || "New voice profile",
+    engineId: payload.engineId ?? existing?.engineId ?? "windows-system-speech",
+    mode: payload.mode ?? existing?.mode ?? "windows-system-speech",
+    systemVoiceName: payload.systemVoiceName ?? existing?.systemVoiceName ?? project.narrator.voice,
+    cloneVoiceId: payload.cloneVoiceId ?? existing?.cloneVoiceId ?? null,
+    linkedCharacterIds: payload.linkedCharacterIds ?? existing?.linkedCharacterIds ?? [],
+    referenceAssetIds: payload.referenceAssetIds ?? existing?.referenceAssetIds ?? [],
+    defaultEmotion: payload.defaultEmotion ?? existing?.defaultEmotion ?? "neutral",
+    defaultPace: payload.defaultPace ?? existing?.defaultPace ?? "normal",
+    defaultPitch: payload.defaultPitch ?? existing?.defaultPitch ?? "normal",
+    defaultEnergy: payload.defaultEnergy ?? existing?.defaultEnergy ?? "normal",
+    accentNotes: payload.accentNotes ?? existing?.accentNotes ?? "",
+    pronunciationDictionary: payload.pronunciationDictionary ?? existing?.pronunciationDictionary ?? {},
+    consentStatus: payload.consentStatus ?? existing?.consentStatus ?? "unknown",
+    createdAt: existing?.createdAt ?? timestamp,
+    updatedAt: timestamp,
+  };
+  project.voiceProfiles = existing
+    ? project.voiceProfiles.map((item) => (item.id === profile.id ? profile : item))
+    : [...project.voiceProfiles, profile];
+  await saveProject(project);
+  return project;
+}
+
+export async function updateVoiceEngineSettings(projectId: string, payload: Partial<ProjectRecord["voiceEngineSettings"]>) {
+  const project = await getProject(projectId);
+  project.voiceEngineSettings = {
+    ...project.voiceEngineSettings,
+    ...payload,
+    outputFormat: "wav",
+  };
+  await saveProject(project);
+  return project;
 }
 
 export async function updateProject(
@@ -401,6 +847,15 @@ function parseReferenceTags(value: string) {
     .filter(Boolean);
 }
 
+function qualityFlagsForReference(file: File, metadata: { durationSeconds: number | null; bitrateKbps: number | null }) {
+  const flags: string[] = [];
+  if (metadata.durationSeconds !== null && metadata.durationSeconds < 10) flags.push("too short");
+  if (metadata.bitrateKbps !== null && metadata.bitrateKbps < 96) flags.push("low bitrate");
+  if (file.size === 0) flags.push("unsupported format");
+  if (flags.length === 0) flags.push("good candidate");
+  return flags;
+}
+
 function allowedReferenceAsset(fileName: string) {
   const extension = path.extname(fileName).toLowerCase();
   return extension === ".mp3" || extension === ".wav" || extension === ".m4a";
@@ -451,6 +906,16 @@ export async function uploadReferenceNarrationAsset(projectId: string, formData:
     bitrateKbps: extracted.bitrateKbps,
     notes: String(formData.get("notes") ?? "").trim(),
     assetType: normaliseReferenceAssetType(String(formData.get("assetType") ?? "style-reference")),
+    voiceSource: String(formData.get("voiceSource") ?? "").trim(),
+    permissionStatus: String(formData.get("permissionStatus") ?? "unknown") as ReferenceNarrationAsset["permissionStatus"],
+    permissionNotes: String(formData.get("permissionNotes") ?? "").trim(),
+    intendedUse: String(formData.get("intendedUse") ?? "").trim(),
+    assignedCharacterId: String(formData.get("assignedCharacterId") ?? "").trim() || null,
+    qualityFlags: qualityFlagsForReference(file, {
+      durationSeconds:
+        extracted.durationSeconds ?? (Number.isFinite(clientDuration) && clientDuration > 0 ? clientDuration : null),
+      bitrateKbps: extracted.bitrateKbps,
+    }),
     analysis: {
       ...createReferenceAnalysis(),
       estimatedAveragePaceNote: String(formData.get("estimatedAveragePaceNote") ?? "").trim(),
@@ -479,6 +944,11 @@ export async function updateReferenceNarrationAsset(
     manualStyleSummary: string;
     estimatedAveragePaceNote: string;
     referenceTags: string[];
+    voiceSource?: string;
+    permissionStatus?: ReferenceNarrationAsset["permissionStatus"];
+    permissionNotes?: string;
+    intendedUse?: string;
+    assignedCharacterId?: string | null;
     markPrimaryStyleReference?: boolean;
   },
 ) {
@@ -491,6 +961,11 @@ export async function updateReferenceNarrationAsset(
   asset.title = payload.title.trim() || asset.title;
   asset.notes = payload.notes.trim();
   asset.assetType = normaliseReferenceAssetType(payload.assetType);
+  asset.voiceSource = payload.voiceSource?.trim() ?? asset.voiceSource;
+  asset.permissionStatus = payload.permissionStatus ?? asset.permissionStatus;
+  asset.permissionNotes = payload.permissionNotes?.trim() ?? asset.permissionNotes;
+  asset.intendedUse = payload.intendedUse?.trim() ?? asset.intendedUse;
+  asset.assignedCharacterId = payload.assignedCharacterId ?? asset.assignedCharacterId;
   asset.analysis = {
     ...asset.analysis,
     manualStyleSummary: payload.manualStyleSummary.trim(),
@@ -544,6 +1019,8 @@ export async function parseProjectManuscript(projectId: string, formData: FormDa
     project.narrator.defaultPauseMs,
     project.narrator.defaultDeliveryPreset,
   );
+  syncSpeakerAssignments(project);
+  rebuildScenes(project);
   project.annotatedScript = {
     ...createEmptyAnnotatedScript(project.id),
     updatedAt: nowIso(),
@@ -701,7 +1178,7 @@ export async function saveSentence(
     pauseMs: number;
     deliveryPreset: SentenceItem["deliveryPreset"];
     pronunciationLines: string;
-  },
+  } & Partial<SentenceItem>,
 ) {
   const project = await getProject(projectId);
   const chapter = locateChapter(project, payload.chapterId);
@@ -712,8 +1189,24 @@ export async function saveSentence(
   sentence.pauseMs = payload.pauseMs;
   sentence.deliveryPreset = payload.deliveryPreset;
   sentence.pronunciationOverrides = parseDictionaryInput(payload.pronunciationLines);
+  sentence.speakerCharacterId = payload.speakerCharacterId ?? sentence.speakerCharacterId;
+  sentence.speakerName =
+    project.characters.find((character) => character.id === sentence.speakerCharacterId)?.name ??
+    payload.speakerName ??
+    sentence.speakerName;
+  sentence.emotion = payload.emotion ?? sentence.emotion;
+  sentence.performancePace = payload.performancePace ?? sentence.performancePace;
+  sentence.pitch = payload.pitch ?? sentence.pitch;
+  sentence.energy = payload.energy ?? sentence.energy;
+  sentence.pauseBeforeMs = payload.pauseBeforeMs ?? sentence.pauseBeforeMs;
+  sentence.pauseAfterMs = payload.pauseAfterMs ?? sentence.pauseAfterMs;
+  sentence.emphasisWords = payload.emphasisWords ?? sentence.emphasisWords;
+  sentence.stageDirections = payload.stageDirections ?? sentence.stageDirections;
+  sentence.ambienceTags = payload.ambienceTags ?? sentence.ambienceTags;
   sentence.audioPath = null;
+  sentence.generationStatus = "idle";
   chapter.previewAudioPath = null;
+  rebuildScenes(project);
   project.exportStatus.lastBundleExportAt = null;
   project.exportStatus.lastChapterExportAt = null;
   await saveProject(project);
@@ -738,20 +1231,46 @@ async function ensureSentenceAudio(project: ProjectRecord, chapter: ChapterItem,
     throw new Error("Sentence text is empty");
   }
 
-  await synthesizeToWav({
+  const character = sentence.speakerCharacterId
+    ? project.characters.find((item) => item.id === sentence.speakerCharacterId)
+    : null;
+  const voiceProfile = character?.assignedVoiceId
+    ? project.voiceProfiles.find((profile) => profile.id === character.assignedVoiceId)
+    : null;
+  const engine = getVoiceEngine(voiceProfile?.engineId ?? project.voiceEngineSettings.defaultEngineId);
+  const voiceId = voiceProfile?.systemVoiceName || voiceProfile?.cloneVoiceId || project.narrator.voice;
+  const referenceAudioPath =
+    voiceProfile?.referenceAssetIds
+      .map((assetId) => project.referenceNarrationAssets.find((asset) => asset.id === assetId)?.filePath)
+      .find(Boolean) ?? null;
+
+  if (engine.supportsVoiceCloning && !project.consentConfirmedForVoiceReferences) {
+    throw new Error("Confirm rights/consent for reference voices before using a cloning-capable engine.");
+  }
+
+  await engine.synthesizeLine({
     text: sentence.text,
-    voice: project.narrator.voice,
-    pace: sentence.pace,
-    pauseMs: sentence.pauseMs,
-    preset: sentence.deliveryPreset,
+    voiceId,
+    referenceAudioPath,
+    emotion: sentence.emotion,
+    pace: sentence.performancePace,
+    pitch: sentence.pitch,
+    energy: sentence.energy,
+    pauseBeforeMs: sentence.pauseBeforeMs,
+    pauseAfterMs: sentence.pauseAfterMs,
+    emphasisWords: sentence.emphasisWords,
     pronunciationDictionary: {
       ...project.narrator.pronunciationDictionary,
+      ...voiceProfile?.pronunciationDictionary,
       ...sentence.pronunciationOverrides,
     },
     outputPath,
   });
 
   sentence.audioPath = relativePath;
+  sentence.generationStatus = "generated";
+  sentence.voiceEngineUsed = engine.id;
+  sentence.generatedAt = nowIso();
   chapter.previewAudioPath = null;
   return relativePath;
 }
@@ -766,7 +1285,7 @@ export async function generateSentence(
     pauseMs: number;
     deliveryPreset: SentenceItem["deliveryPreset"];
     pronunciationLines: string;
-  },
+  } & Partial<SentenceItem>,
 ) {
   const project = await getProject(projectId);
   const chapter = locateChapter(project, payload.chapterId);
@@ -777,7 +1296,22 @@ export async function generateSentence(
   sentence.pauseMs = payload.pauseMs;
   sentence.deliveryPreset = payload.deliveryPreset;
   sentence.pronunciationOverrides = parseDictionaryInput(payload.pronunciationLines);
+  sentence.speakerCharacterId = payload.speakerCharacterId ?? sentence.speakerCharacterId;
+  sentence.speakerName =
+    project.characters.find((character) => character.id === sentence.speakerCharacterId)?.name ??
+    payload.speakerName ??
+    sentence.speakerName;
+  sentence.emotion = payload.emotion ?? sentence.emotion;
+  sentence.performancePace = payload.performancePace ?? sentence.performancePace;
+  sentence.pitch = payload.pitch ?? sentence.pitch;
+  sentence.energy = payload.energy ?? sentence.energy;
+  sentence.pauseBeforeMs = payload.pauseBeforeMs ?? sentence.pauseBeforeMs;
+  sentence.pauseAfterMs = payload.pauseAfterMs ?? sentence.pauseAfterMs;
+  sentence.emphasisWords = payload.emphasisWords ?? sentence.emphasisWords;
+  sentence.stageDirections = payload.stageDirections ?? sentence.stageDirections;
+  sentence.ambienceTags = payload.ambienceTags ?? sentence.ambienceTags;
   await ensureSentenceAudio(project, chapter, sentence);
+  rebuildScenes(project);
   await saveProject(project);
   return project;
 }
@@ -874,6 +1408,54 @@ export async function buildExport(projectId: string, chapterId?: string) {
       2,
     ),
   );
+  zip.file("project.json", JSON.stringify(finalProject, null, 2));
+  zip.file("cast.json", JSON.stringify(finalProject.characters, null, 2));
+  zip.file("voice-profiles.json", JSON.stringify(finalProject.voiceProfiles, null, 2));
+  zip.file(
+    "generation-report.json",
+    JSON.stringify(
+      finalProject.chapters.flatMap((chapter) =>
+        chapter.sentences.map((sentence) => ({
+          lineId: sentence.id,
+          speaker: sentence.speakerName,
+          characterId: sentence.speakerCharacterId,
+          voiceEngineUsed: sentence.voiceEngineUsed,
+          voiceMode:
+            finalProject.voiceProfiles.find(
+              (profile) =>
+                profile.id ===
+                finalProject.characters.find((character) => character.id === sentence.speakerCharacterId)?.assignedVoiceId,
+            )?.mode ?? "windows-system-speech",
+          emotion: sentence.emotion,
+          pace: sentence.performancePace,
+          pitch: sentence.pitch,
+          audioPath: sentence.audioPath,
+          generatedAt: sentence.generatedAt,
+        })),
+      ),
+      null,
+      2,
+    ),
+  );
+  zip.file(
+    "consent-report.json",
+    JSON.stringify(
+      {
+        projectConsentConfirmed: finalProject.consentConfirmedForVoiceReferences,
+        referenceAssets: finalProject.referenceNarrationAssets.map((asset) => ({
+          id: asset.id,
+          title: asset.title,
+          assetType: asset.assetType,
+          voiceSource: asset.voiceSource,
+          permissionStatus: asset.permissionStatus,
+          intendedUse: asset.intendedUse,
+        })),
+      },
+      null,
+      2,
+    ),
+  );
+  zip.file("sfx-report.json", JSON.stringify(finalProject.sfxLibrary, null, 2));
 
   const zipBuffer = await zip.generateAsync({ type: "nodebuffer" });
   const bundlePath = safeProjectPath(

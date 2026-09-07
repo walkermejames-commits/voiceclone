@@ -114,15 +114,22 @@ Then generate sentence audio, generate a chapter preview, and export audio.
 - project dashboard and project creation
 - local file-based persistence under `data/projects/{projectId}`
 - manuscript import by paste, `.txt`, `.md`, and `.docx`
+- simple audio-play speaker parsing with `DUCK: line`, `[Duck]`, and `@Duck`
+- persistent cast/character records per project
+- reusable project voice profiles
+- per-line character assignment and expressive settings
 - conservative chapter and sentence parsing
 - narrator profiles with voice, pace, pause, preset, and pronunciation dictionary
 - per-sentence editing and regeneration
 - Windows `System.Speech` WAV generation
+- different characters can point at different Windows voice profiles
 - explicit placeholder SFX tags like `[sfx: rain]`, `[sfx: door]`, and `[sfx: footsteps]`
+- SFX library page with placeholder labels
+- scene/audio-play view with speaker, emotion, pace, pitch, and generation status labels
 - chapter preview assembly
 - chapter WAV export
-- all-chapters ZIP export with `metadata.json`
-- reference narration uploads for listening/context notes
+- all-chapters ZIP export with `metadata.json`, `project.json`, `cast.json`, `voice-profiles.json`, `generation-report.json`, `consent-report.json`, and `sfx-report.json`
+- reference narration uploads for listening/context notes, consent metadata, and future voice-lab use
 - booth mode recording shelf for local takes
 - `/health`, `npm run doctor`, and `npm run check`
 
@@ -138,11 +145,63 @@ Then generate sentence audio, generate a chapter preview, and export audio.
 
 ## Voice Cloning Status
 
-Despite the repository name, ChipVoice Studio V1 does not clone voices. V1 is narration production using voices already installed on Windows.
+Despite the repository name, ChipVoice Studio V1 does not clone voices by default. V1's working audio backend is narration production using voices already installed on Windows.
+
+The app now includes a consent-gated Voice Lab and a disabled local clone engine adapter. That adapter is only a client for a separate local server; it does not download models, train voices, or generate cloned audio by itself.
 
 Future work may add optional local voice cloning or voice conversion, but it must be explicit, consent-based, and clearly separated from the current Windows narrator workflow. Never clone, imitate, or publish a real person's voice without their permission.
 
 Reference narration uploads in V1 are only listening references for style, pacing, pronunciation, demo production, or archival context. They are not automatically used as training data.
+
+## Audio Play Workflow
+
+Project navigation includes:
+
+- Project
+- Cast
+- Voice Lab
+- Scenes
+- SFX Library
+- Settings / Engines
+- Booth
+- Health
+
+Use Cast to create characters such as Duck, Overduck, Winston, Rook, Villain, Chorus, and Narrator. Use Voice Lab to create voice profiles and attach consented reference audio. Use the Project page to assign sentences to characters and set emotion, pace, pitch, energy, pronunciation, and stage-direction notes. Use Scenes to review the script as an audio play and export scene/chapter WAV files sequentially.
+
+Windows System.Speech supports pace and pauses through SSML. Emotion, pitch, energy, emphasis, ambience, and stage directions are stored now for future expressive engines; the UI does not claim Windows can perform every stored control.
+
+## Optional Local Clone Server
+
+Local cloning is disabled by default. To test an external local voice server, set:
+
+```env
+VOICE_ENGINE_DEFAULT=windows-system-speech
+LOCAL_VOICE_SERVER_URL=http://localhost:7860
+ENABLE_LOCAL_CLONING=true
+ENABLE_EXPERIMENTAL_VOICE_CONVERSION=false
+VOICE_OUTPUT_FORMAT=wav
+```
+
+Expected local server contract:
+
+```http
+POST /api/tts
+```
+
+```json
+{
+  "text": "Line to speak",
+  "voiceId": "local-voice-id",
+  "referenceAudioPath": "data/projects/.../reference.wav",
+  "emotion": "warm",
+  "pace": "normal",
+  "pitch": "normal",
+  "energy": "normal",
+  "outputFormat": "wav"
+}
+```
+
+The response should be WAV bytes or JSON with an `outputPath`. If the server is disabled or unreachable, the app reports that plainly.
 
 ## Local Storage Layout
 

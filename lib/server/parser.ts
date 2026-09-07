@@ -5,6 +5,9 @@ import type { ChapterItem, DeliveryPreset, SentenceItem } from "@/lib/shared/typ
 const CHAPTER_HEADING_PATTERN =
   /^(#{1,6}\s+.+|chapter\s+[\divxlcdm]+.*|prologue|epilogue)$/i;
 const SFX_PATTERN = /\[sfx:\s*([^\]]+?)\s*\]/gi;
+const SPEAKER_COLON_PATTERN = /^([A-Z][A-Z0-9 _.'-]{1,40}):\s*(.+)$/;
+const BRACKET_SPEAKER_PATTERN = /^\[([A-Za-z][A-Za-z0-9 _.'-]{1,40})\]$/;
+const AT_SPEAKER_PATTERN = /^@([A-Za-z][A-Za-z0-9 _.'-]{1,40})$/;
 
 function normalizeText(input: string) {
   return input.replace(/\r\n/g, "\n").replace(/\u00a0/g, " ").trim();
@@ -52,6 +55,7 @@ function buildSentence(
   defaultPauseMs: number,
   defaultPreset: DeliveryPreset,
   sfxTag: string | null = null,
+  speakerName: string | null = null,
 ): SentenceItem {
   const source = sfxTag ? `[sfx: ${sfxTag}]` : text.trim();
   return {
@@ -64,6 +68,20 @@ function buildSentence(
     deliveryPreset: defaultPreset,
     pronunciationOverrides: {},
     sfxTag,
+    speakerCharacterId: null,
+    speakerName,
+    emotion: "neutral",
+    performancePace: "normal",
+    pitch: "normal",
+    energy: "normal",
+    pauseBeforeMs: 0,
+    pauseAfterMs: defaultPauseMs,
+    emphasisWords: [],
+    stageDirections: "",
+    ambienceTags: [],
+    generationStatus: "idle",
+    voiceEngineUsed: null,
+    generatedAt: null,
     audioPath: null,
   };
 }
@@ -74,6 +92,7 @@ function parseBlock(
   defaultPace: number,
   defaultPauseMs: number,
   defaultPreset: DeliveryPreset,
+  speakerName: string | null,
 ) {
   const items: SentenceItem[] = [];
   let cursor = 0;
@@ -90,6 +109,8 @@ function parseBlock(
           defaultPace,
           defaultPauseMs,
           defaultPreset,
+          null,
+          speakerName,
         ),
       );
       sentenceIndex.value += 1;
@@ -103,6 +124,7 @@ function parseBlock(
         defaultPauseMs,
         defaultPreset,
         match[1].trim().toLowerCase(),
+        speakerName,
       ),
     );
     sentenceIndex.value += 1;
@@ -118,6 +140,8 @@ function parseBlock(
         defaultPace,
         defaultPauseMs,
         defaultPreset,
+        null,
+        speakerName,
       ),
     );
     sentenceIndex.value += 1;
@@ -149,6 +173,7 @@ export function parseManuscriptToChapters(
   const sections: Array<{ title: string; lines: string[] }> = [];
   let currentTitle = "Chapter 1";
   let currentLines: string[] = [];
+  let currentSpeaker: string | null = null;
 
   for (const line of lines) {
     const trimmed = line.trim();
@@ -158,6 +183,25 @@ export function parseManuscriptToChapters(
       }
       currentTitle = trimmed.replace(/^#{1,6}\s*/, "");
       currentLines = [];
+      currentSpeaker = null;
+      continue;
+    }
+
+    const bracketSpeaker = trimmed.match(BRACKET_SPEAKER_PATTERN);
+    const atSpeaker = trimmed.match(AT_SPEAKER_PATTERN);
+    if (bracketSpeaker || atSpeaker) {
+      currentSpeaker = (bracketSpeaker?.[1] ?? atSpeaker?.[1] ?? "").trim();
+      continue;
+    }
+
+    const colonSpeaker = trimmed.match(SPEAKER_COLON_PATTERN);
+    if (colonSpeaker) {
+      currentLines.push(`[[speaker:${colonSpeaker[1].trim()}]] ${colonSpeaker[2].trim()}`);
+      continue;
+    }
+
+    if (currentSpeaker && trimmed) {
+      currentLines.push(`[[speaker:${currentSpeaker}]] ${line}`);
       continue;
     }
 
@@ -169,9 +213,17 @@ export function parseManuscriptToChapters(
   return sections.map((section, chapterIndex) => {
     const sentenceIndex = { value: 0 };
     const paragraphs = section.lines.join("\n").split(/\n\s*\n/g);
-    const sentences = paragraphs.flatMap((paragraph) =>
-      parseBlock(paragraph, sentenceIndex, defaultPace, defaultPauseMs, defaultPreset),
-    );
+    const sentences = paragraphs.flatMap((paragraph) => {
+      const speakerMatch = paragraph.match(/^\[\[speaker:([^\]]+)\]\]\s*([\s\S]*)$/);
+      return parseBlock(
+        speakerMatch ? speakerMatch[2] : paragraph,
+        sentenceIndex,
+        defaultPace,
+        defaultPauseMs,
+        defaultPreset,
+        speakerMatch ? speakerMatch[1].trim() : null,
+      );
+    });
 
     return {
       id: randomUUID(),
