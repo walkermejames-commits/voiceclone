@@ -1,19 +1,31 @@
 @import "tailwindcss";
 
 :root {
-  --bg: #111218;
-  --bg-deep: #0a0c10;
-  --panel: rgba(22, 25, 33, 0.86);
-  --panel-soft: rgba(17, 20, 28, 0.92);
-  --panel-strong: rgba(14, 16, 22, 0.98);
-  --line: rgba(142, 152, 177, 0.18);
-  --line-strong: rgba(179, 188, 211, 0.38);
-  --text-main: #f2eee6;
-  --text-soft: #c1bcaf;
-  --text-dim: #8b8a86;
-  --accent: #a98f6d;
-  --accent-strong: #c9b08c;
-  --accent-ink: #120f0c;
+  --duck-background-primary: #080606;
+  --duck-background-panel: #151110;
+  --duck-background-panel-soft: #1d1715;
+  --duck-velvet: #5b1117;
+  --duck-velvet-dark: #1b0709;
+  --duck-gold: #c9a45d;
+  --duck-bronze: #6d5736;
+  --duck-cream: #f4ead7;
+  --duck-text-muted: #b8aa95;
+  --duck-success: #6f9f72;
+  --duck-warning: #c58b43;
+  --duck-danger: #a84b4b;
+  --bg: var(--duck-background-primary);
+  --bg-deep: #0d0908;
+  --panel: rgba(29, 23, 21, 0.92);
+  --panel-soft: rgba(21, 17, 16, 0.94);
+  --panel-strong: rgba(12, 9, 8, 0.98);
+  --line: rgba(109, 87, 54, 0.42);
+  --line-strong: rgba(201, 164, 93, 0.58);
+  --text-main: var(--duck-cream);
+  --text-soft: var(--duck-text-muted);
+  --text-dim: #91836f;
+  --accent: var(--duck-gold);
+  --accent-strong: #d7b98a;
+  --accent-ink: #17110f;
 }
 
 @theme inline {
@@ -32,8 +44,8 @@ body {
   margin: 0;
   min-height: 100vh;
   background:
-    radial-gradient(circle at top left, rgba(169, 143, 109, 0.14), transparent 26%),
-    radial-gradient(circle at right 12%, rgba(95, 113, 132, 0.12), transparent 22%),
+    radial-gradient(circle at top left, rgba(91, 17, 23, 0.34), transparent 34rem),
+    radial-gradient(circle at right 12%, rgba(201, 164, 93, 0.12), transparent 28rem),
     linear-gradient(180deg, var(--bg) 0%, var(--bg-deep) 100%);
   color: var(--text-main);
   font-family: "Segoe UI", "Helvetica Neue", Arial, sans-serif;
@@ -62,5 +74,21 @@ audio {
 }
 
 ::selection {
-  background: rgba(169, 143, 109, 0.28);
+  background: rgba(201, 164, 93, 0.28);
+}
+
+.duck-mark {
+  display: inline-flex;
+  width: 2.25rem;
+  height: 2.25rem;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid rgba(201, 164, 93, 0.58);
+  border-radius: 999px;
+  background: linear-gradient(145deg, rgba(91, 17, 23, 0.82), rgba(21, 17, 16, 0.96));
+  color: var(--duck-gold);
+  font-size: 0.72rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.26);
 }
